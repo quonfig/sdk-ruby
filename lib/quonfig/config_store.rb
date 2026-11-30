@@ -14,7 +14,7 @@ module Quonfig
   # test harness and single-key callers.
   #
   # One lookup can read several keys (a flag, then the segments it
-  # references, then a decryptWith key). #pinned holds one snapshot for the
+  # references). #pinned holds one snapshot for the
   # current thread for the duration of a block, so every read in that
   # lookup comes from the same envelope even if an install swaps the store
   # mid-evaluation.
