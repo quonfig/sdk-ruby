@@ -361,13 +361,109 @@ class TestQf1 < Minitest::Test
     assert_equal ['b3f48931'], Qf1.parse_keyset_env('QUONFIG_KEYSET_TEST', " \t\r\n#{entry}\r\n\t ,").keys
   end
 
-  def test_held_key_inspect_never_shows_the_private_key
+  # HeldKey exposes no key bytes: no private_key reader, not a Struct (no
+  # to_a/to_h/deconstruct), and inspect/to_s show the fingerprint only.
+  def test_held_key_exposes_no_key_bytes
     ks = vectors['keysets'].find { |k| k['name'] == 'QUONFIG_KEYSET_TEST' }
-    held = Qf1.parse_keyset_env(ks['name'], ks['envValue'])
-    text = "#{held.inspect} #{held.values.first}"
-    assert_includes text, ks['keys'][0]['fingerprint']
-    refute_includes text, ks['keys'][0]['privateKeyHex'][0, 16]
-    refute_includes text.b, Qf1.parse_private_key_entry(ks['keys'][0]['privateKeyEntry'])
+    key = Qf1.parse_keyset_env(ks['name'], ks['envValue']).values.first
+    %i[private_key to_a to_h deconstruct deconstruct_keys members each].each do |m|
+      refute_respond_to key, m, m
+    end
+    refute_kind_of Struct, key
+    assert_equal "#<Quonfig::Qf1::HeldKey fingerprint=#{ks['keys'][0]['fingerprint']}>", key.inspect
+    assert_equal key.inspect, key.to_s
+    assert_equal ks['keys'][0]['publicKeyHex'], key.public_key.unpack1('H*')
+    assert_kind_of OpenSSL::PKey::PKey, key.pkey
+  end
+
+  # Collect every String reachable from the cache (hash keys and values,
+  # object ivars, arrays).
+  def cache_strings(obj, out = [], seen = {}.compare_by_identity)
+    return out if seen[obj]
+
+    seen[obj] = true
+    case obj
+    when String then out << obj
+    when Hash then obj.each { |k, v| cache_strings(k, out, seen) && cache_strings(v, out, seen) }
+    when Array then obj.each { |v| cache_strings(v, out, seen) }
+    when Struct then obj.to_a.each { |v| cache_strings(v, out, seen) }
+    when OpenSSL::PKey::PKey, Mutex then nil
+    else obj.instance_variables.each { |iv| cache_strings(obj.instance_variable_get(iv), out, seen) }
+    end
+    out
+  end
+
+  # The keyset cache is keyed by name, holds no entry text or key bytes, and
+  # is replaced when the env value changes and dropped when it is unset or
+  # empty, so a rotated-out private key does not stay in memory.
+  def test_keyset_cache_holds_no_secrets_and_drops_old_values
+    Qf1.clear_keyset_cache!
+    p = vectors['positive'].find { |c| c['name'] == 'short-ascii' }
+    env = vectors['positiveEnv'].dup
+    old_entry = env['QUONFIG_KEYSET_TEST']
+    other_entry = env['QUONFIG_KEYSET']
+    secret_forms = lambda do |entry|
+      bytes = Qf1.parse_private_key_entry(entry)
+      [entry, entry.sub('qf1-priv-', ''), bytes, bytes.unpack1('H*')]
+    end
+    assert_equal p['plaintext'], Qf1.decrypt(p['ciphertext'], env)
+    strings = cache_strings(Qf1.instance_variable_get(:@keyset_cache))
+    secret_forms.call(old_entry).each { |f| strings.each { |s| refute_includes s.b, f.b } }
+
+    env['QUONFIG_KEYSET_TEST'] = other_entry # rotate: the old key is no longer held
+    assert_raises(Qf1::Error) { Qf1.decrypt(p['ciphertext'], env) }
+    assert_equal 1, Qf1.keyset_cache_size
+    held = Qf1.instance_variable_get(:@keyset_cache).values.first
+    fps = cache_strings(held).grep(/\A[0-9a-f]{8}\z/)
+    refute_includes fps, p['fingerprint'], 'the rotated-out key is still cached'
+    strings = cache_strings(Qf1.instance_variable_get(:@keyset_cache))
+    (secret_forms.call(old_entry) + secret_forms.call(other_entry)).each { |f| strings.each { |s| refute_includes s.b, f.b } }
+
+    env['QUONFIG_KEYSET_TEST'] = ''
+    assert_raises(Qf1::Error) { Qf1.decrypt(p['ciphertext'], env) }
+    assert_equal 0, Qf1.keyset_cache_size, 'an empty variable keeps no entry'
+    env['QUONFIG_KEYSET_TEST'] = old_entry
+    assert_equal p['plaintext'], Qf1.decrypt(p['ciphertext'], env)
+    env.delete('QUONFIG_KEYSET_TEST')
+    assert_raises(Qf1::Error) { Qf1.decrypt(p['ciphertext'], env) }
+    assert_equal 0, Qf1.keyset_cache_size, 'an unset variable keeps no entry'
+  end
+
+  # Narrow rescue in x25519: a PKeyError that is not the small-order refusal
+  # escapes.
+  def test_other_pkey_error_from_derive_escapes_x25519
+    pkey = Qf1.private_pkey("\x01".b * 32)
+    pkey.define_singleton_method(:derive) { |_| raise OpenSSL::PKey::PKeyError, 'other' }
+    err = assert_raises(OpenSSL::PKey::PKeyError) { Qf1.x25519(pkey, "\x09".b + ("\x00".b * 31)) }
+    assert_equal 'other', err.message
+  end
+
+  # Only an OpenSSL refusal that means the algorithm is unsupported or
+  # disallowed is unsupported_platform; any other PKeyError is decrypt_failed
+  # without the library's text.
+  def test_openssl_refusals_are_classified_narrowly
+    ['EVP_PKEY_derive_init: operation not supported for this keytype', 'DECODER routines::unsupported',
+     'unsupported algorithm', 'algorithm disabled for FIPS'].each do |msg|
+      err = assert_raises(Qf1::Error, msg) { Qf1.refused_by_openssl { raise OpenSSL::PKey::PKeyError, msg } }
+      assert_equal 'unsupported_platform', err.code, msg
+    end
+    err = assert_raises(Qf1::Error) { Qf1.refused_by_openssl { raise OpenSSL::PKey::PKeyError, 'odd LIBTEXT-123' } }
+    assert_equal 'decrypt_failed', err.code
+    assert_includes err.message, 'unexpected error from the crypto library'
+    refute_includes err.message, 'LIBTEXT'
+    assert_nil err.cause
+    assert_raises(ArgumentError) { Qf1.refused_by_openssl { raise ArgumentError, 'not mapped' } }
+  end
+
+  # Parsing comes before the platform check: on a runtime without X25519 a
+  # malformed value is still malformed (spec 3.5 decides the class).
+  def test_parse_runs_before_the_platform_check
+    Qf1.stub(:x25519_supported?, false) do
+      err = assert_raises(Qf1::Error) { Qf1.decrypt('qf1:QUONFIG_KEYSET:BAD:x', {}) }
+      assert_equal 'malformed', err.code
+      err = assert_raises(Qf1::Error) { Qf1.decrypt("qf1:QUONFIG_KEYSET:b3f48931:#{'A' * 64}", {}) }
+      assert_equal 'unsupported_platform', err.code
+    end
   end
 
   def test_non_string_value_is_malformed

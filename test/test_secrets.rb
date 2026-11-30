@@ -363,6 +363,28 @@ class TestSecrets < Minitest::Test
     $logs = StringIO.new
   end
 
+  # Every text form (hex, upper hex, base64, base64url) of the secrets a
+  # decrypt derives for +ciphertext+ with the private key +private_bytes+.
+  def derived_secret_forms(ciphertext, private_bytes)
+    parsed = Qf1.parse(ciphertext)
+    shared = Qf1.x25519(private_bytes, parsed.ephemeral_public_key)
+    d = Qf1.derive(shared, parsed.ephemeral_public_key, Qf1.public_key_from_private(private_bytes))
+    [shared, d[:prk], d[:okm], d[:key], d[:nonce], private_bytes].flat_map do |bytes|
+      hex = bytes.unpack1('H*')
+      [hex, hex.upcase, [bytes].pack('m0'), [bytes].pack('m0').delete('='), Qf1.encode_base64url(bytes)]
+    end
+  end
+
+  def error_texts(err)
+    texts = [err.message, err.inspect, err.full_message(highlight: false), Array(err.backtrace).join("\n")]
+    cause = err.cause
+    while cause
+      texts << cause.message << cause.inspect << cause.full_message(highlight: false) << Array(cause.backtrace).join("\n")
+      cause = cause.cause
+    end
+    texts
+  end
+
   # Known plaintext on the invalid-UTF-8 path: a sentinel sealed in front of
   # invalid bytes (key minted at run time) appears nowhere in the error, its
   # causes, its backtrace or the log.
@@ -385,6 +407,9 @@ class TestSecrets < Minitest::Test
       end
       texts.each { |t| refute_includes t.b, sentinel.b }
       refute_includes $logs.string.b, sentinel[0, 8].b
+      # Nor any derived secret (the non-UTF-8 path runs after the tag verified).
+      forms = derived_secret_forms(ciphertext, Qf1TestSecret.private_key('sentinel'))
+      texts.each { |t| forms.each { |f| refute_includes t, f } }
     end
     $logs = StringIO.new
   end
@@ -393,15 +418,8 @@ class TestSecrets < Minitest::Test
   # secret, PRK, OKM, AES key, nonce) appear anywhere, in hex or base64.
   def test_tampered_tag_never_leaks_derived_intermediates
     n = vectors['negative'].find { |x| x['name'] == 'tampered-tag-byte' }
-    parsed = Qf1.parse(n['ciphertext'])
-    held = Qf1.parse_keyset_env(parsed.keyset, n['env'][parsed.keyset])[parsed.fingerprint]
-    shared = Qf1.x25519(held.private_key, parsed.ephemeral_public_key)
-    d = Qf1.derive(shared, parsed.ephemeral_public_key, held.public_key)
-    secrets = [shared, d[:prk], d[:okm], d[:key], d[:nonce], held.private_key]
-    forms = secrets.flat_map do |bytes|
-      [bytes.unpack1('H*'), bytes.unpack1('H*').upcase, [bytes].pack('m0'), Qf1.encode_base64url(bytes),
-       [bytes].pack('m0').delete('=')]
-    end
+    keyset = Qf1.parse(n['ciphertext']).keyset
+    forms = derived_secret_forms(n['ciphertext'], Qf1.parse_private_key_entry(n['env'][keyset]))
     $logs = StringIO.new
     with_keysets(n['env']) do
       client = client_for(secret_config(n['ciphertext']))
@@ -509,6 +527,7 @@ class TestSecrets < Minitest::Test
       original.call(*args)
     end
     client = client_for(secret_config(p['ciphertext']))
+    Qf1.x25519_supported? # run the one-time platform probe outside the count
     Qf1.stub(:x25519, counting) do
       with_keysets(keyset => good) do
         assert_equal p['plaintext'], client.get_string(KEY)
@@ -541,6 +560,27 @@ class TestSecrets < Minitest::Test
     Qf1.clear_keyset_cache!
     assert_raises(Qf1::Error) { Qf1.keyset('QUONFIG_KEYSET_UNSET', nil) }
     assert_equal 0, Qf1.keyset_cache_size
+  end
+
+  # Narrow rescue in the resolver: only Qf1::Error becomes DecryptionError;
+  # any other error escapes as the bug it is.
+  def test_unexpected_error_from_the_reader_is_not_wrapped
+    client = client_for(secret_config(positive('short-ascii')['ciphertext']))
+    Qf1.stub(:decrypt, ->(*) { raise 'reader bug' }) do
+      err = assert_raises(RuntimeError) { client.get_or_raise(KEY) }
+      refute_kind_of Quonfig::Errors::DecryptionError, err
+      assert_equal 'reader bug', err.message
+    end
+  end
+
+  # A writer-controlled value type is never echoed.
+  def test_non_string_secret_value_type_is_not_echoed
+    cfg = secret_config(positive('short-ascii')['ciphertext'])
+    cfg['default']['rules'][0]['value']['type'] = 'TYPE-qf1-priv-SNEAKY'
+    err = assert_raises(Quonfig::Errors::DecryptionError) { client_for(cfg).get_or_raise(KEY) }
+    assert_equal 'malformed', err.qf1_code
+    refute_includes err.message, 'SNEAKY'
+    assert_includes err.message, 'not a string'
   end
 
   # ---- builds without X25519 ---------------------------------------------------------

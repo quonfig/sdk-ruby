@@ -37,15 +37,28 @@ module Quonfig
       end
     end
 
-    # +pkey+ is the parsed OpenSSL key, kept with the cached keyset so a read
-    # does not re-parse the DER each time.
-    HeldKey = Struct.new(:private_key, :public_key, :pkey) do
-      # Never print the private key.
-      def inspect
-        "#<Quonfig::Qf1::HeldKey fingerprint=#{Quonfig::Qf1.fingerprint(public_key)}>"
+    # One held key: the public key and the parsed OpenSSL key (kept so a
+    # read does not re-parse DER). Deliberately not a Struct and with no
+    # reader for the private bytes, so nothing hands key bytes out.
+    class HeldKey
+      attr_reader :public_key, :pkey, :fingerprint
+
+      def initialize(public_key, pkey)
+        @public_key = public_key.dup.freeze
+        @pkey = pkey
+        @fingerprint = Quonfig::Qf1.fingerprint(@public_key).freeze
+        freeze
       end
-      alias_method :to_s, :inspect
+
+      def inspect
+        "#<Quonfig::Qf1::HeldKey fingerprint=#{@fingerprint}>"
+      end
+      alias to_s inspect
     end
+
+    # A cached keyset: the SHA-256 of the env value it was parsed from (not
+    # the value) and the held keys.
+    CachedKeyset = Struct.new(:digest, :held)
     Parsed = Struct.new(:keyset, :fingerprint, :ephemeral_public_key, :ciphertext_and_tag, :aad)
 
     HKDF_INFO = 'quonfig.com/qf1/X25519'.b.freeze
@@ -95,7 +108,7 @@ module Quonfig
                         keyset: parsed.keyset, fingerprint: parsed.fingerprint, held: fps)
       end
 
-      shared = refused_by_openssl { x25519(key.pkey || key.private_key, parsed.ephemeral_public_key) }
+      shared = refused_by_openssl { x25519(key.pkey, parsed.ephemeral_public_key) }
       if shared == ZERO32
         raise Error.new('invalid_ephemeral_key',
                         "the ephemeral key of a value on #{shown_keyset(parsed.keyset)} fingerprint #{parsed.fingerprint} " \
@@ -158,22 +171,36 @@ module Quonfig
       Parsed.new(keyset_name, fp, ephemeral, payload.byteslice(32, payload.bytesize - 32), aad)
     end
 
-    # Spec 6.2 with a cache keyed on the env var's CURRENT value, so a changed
-    # (or removed) variable is never answered from an old parse. Only
-    # successful parses are cached.
+    # Spec 6.2 behind a cache keyed by keyset NAME. Each entry stores a
+    # SHA-256 of the env value it came from, never the value: a changed value
+    # replaces the entry, and an unset, empty or unparseable one drops it, so
+    # a rotated-out private key does not stay in memory. At most
+    # KEYSET_CACHE_MAX names (writer-chosen) are kept.
     def keyset(name, value, needed: nil)
-      raise Error.new('keyset_missing', missing_detail(name, needed), keyset: name) if value.nil?
+      if value.nil? || value.empty?
+        drop_cached_keyset(name)
+        raise Error.new('keyset_missing', missing_detail(name, needed), keyset: name) if value.nil?
+      end
 
-      cache_key = [name, value].freeze
-      cached = @keyset_cache_mutex.synchronize { @keyset_cache[cache_key] }
-      return cached if cached
+      digest = Digest::SHA256.digest(value.b)
+      cached = @keyset_cache_mutex.synchronize { @keyset_cache[name] }
+      return cached.held if cached && cached.digest == digest
 
-      held = parse_keyset_env(name, value, needed: needed)
+      begin
+        held = parse_keyset_env(name, value, needed: needed)
+      rescue Error
+        drop_cached_keyset(name)
+        raise
+      end
       @keyset_cache_mutex.synchronize do
-        @keyset_cache.clear if @keyset_cache.size >= KEYSET_CACHE_MAX
-        @keyset_cache[[name, value.dup.freeze].freeze] = held
+        @keyset_cache.clear if @keyset_cache.size >= KEYSET_CACHE_MAX && !@keyset_cache.key?(name)
+        @keyset_cache[name.dup.freeze] = CachedKeyset.new(digest, held).freeze
       end
       held
+    end
+
+    def drop_cached_keyset(name)
+      @keyset_cache_mutex.synchronize { @keyset_cache.delete(name) }
     end
 
     def clear_keyset_cache!
@@ -214,7 +241,7 @@ module Quonfig
           raise Error.new('keyset_invalid', "#{shown_keyset(name)} holds two different keys with fingerprint #{fp}",
                           keyset: name, fingerprint: fp)
         end
-        held[fp] = HeldKey.new(private_key.freeze, public_key.freeze, private_pkey(private_key)).freeze
+        held[fp] = HeldKey.new(public_key, private_pkey(private_key))
       end
       held.freeze
     end
@@ -287,16 +314,22 @@ module Quonfig
       OpenSSL::PKey.read(PKCS8_X25519_PREFIX + scalar.b)
     end
 
-    # OpenSSL refusing an X25519 operation outright (for example a
-    # FIPS-restricted build that passed the probe's checks differently) is a
-    # runtime restriction, not a bad key entry: fail the value, say so.
-    # Only PKeyError is mapped; its text is not echoed.
+    # OpenSSL saying the algorithm is unsupported or disallowed (a
+    # FIPS-restricted build: "operation not supported for this keytype") is a
+    # runtime restriction, not a bad key entry. Any other PKeyError is an
+    # unexpected library failure. Neither echoes the library's text.
+    PLATFORM_REFUSAL_RE = /not supported|unsupported|disabled|disallowed|not allowed|fips|unknown algorithm|no such algorithm|fetch/i
+
     def refused_by_openssl
       yield
-    rescue OpenSSL::PKey::PKeyError
-      raise Error.new('unsupported_platform',
-                      'OpenSSL refused an X25519 operation in this runtime (for example a FIPS-restricted ' \
-                      'build); the key entries were not checked'), cause: nil
+    rescue OpenSSL::PKey::PKeyError => e
+      if e.message.match?(PLATFORM_REFUSAL_RE)
+        raise Error.new('unsupported_platform',
+                        'OpenSSL refused an X25519 operation in this runtime (for example a FIPS-restricted ' \
+                        'build); the key entries were not checked'), cause: nil
+      end
+
+      raise Error.new('decrypt_failed', 'unexpected error from the crypto library'), cause: nil
     end
 
     def derivation_refusal?(error)

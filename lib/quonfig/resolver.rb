@@ -278,7 +278,8 @@ module Quonfig
       stored = vget(value, :value, 'value')
       type = vget(value, :type, 'type')
       begin
-        raise Quonfig::Qf1::Error.new('malformed', "a secret's value must have type string, not #{type.to_s[0, 32].inspect}") unless type.to_s == 'string'
+        # The writer-controlled type is not echoed.
+        raise Quonfig::Qf1::Error.new('malformed', "a secret's rule value is not a string value") unless type.to_s == 'string'
 
         plaintext = Quonfig::Qf1.decrypt(stored, ENV)
       rescue Quonfig::Qf1::Error => e
