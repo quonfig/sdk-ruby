@@ -19,13 +19,21 @@ module Quonfig
       # out. Guards the recursive copy against stack exhaustion.
       MAX_SNAPSHOT_DEPTH = 32
 
-      attr_reader :data, :cache
+      class << self
+        # Test-only switch for the allocation-free grouped key in #record
+        # (qfg-hcu43.4); see ContextShapeAggregator.fast_path.
+        attr_accessor :fast_path
+      end
+      self.fast_path = true
+
+      attr_reader :data, :cache, :fast_path_keys
 
       def initialize(max_contexts:, rate_limit_seconds: ONE_HOUR_SECONDS, seen_cap: SEEN_CAP)
         @max_contexts = max_contexts
         @seen_cap = seen_cap
         @data = Concurrent::Array.new
         @cache = Quonfig::RateLimitCache.new(rate_limit_seconds)
+        @fast_path_keys = 0
       end
 
       # Record a context for possible emission. Expects a Quonfig::Context.
@@ -90,6 +98,13 @@ module Quonfig
       end
 
       def grouped_key_for(context)
+        if self.class.fast_path && context.is_a?(Quonfig::Context)
+          key = single_grouped_key(context)
+          unless key.nil?
+            @fast_path_keys += 1
+            return key
+          end
+        end
         return context.grouped_key if context.respond_to?(:grouped_key)
 
         # Fallback for plain-Hash contexts: concatenate each named context's
@@ -101,6 +116,28 @@ module Quonfig
 
           ctx['key'] || ctx[:key] || ctx['trackingId'] || ctx[:trackingId]
         end.compact.map(&:to_s).reject(&:empty?).sort.join('|')
+      end
+
+      # Context#grouped_key without its intermediate Arrays when at most two
+      # named contexts have a non-empty String key: '' for none, the key for
+      # one, the two sorted and joined with '|' for two (what grouped_key
+      # builds). nil otherwise; the caller then uses grouped_key.
+      def single_grouped_key(context)
+        first = nil
+        second = nil
+        context.contexts.each_value do |ctx|
+          h = ctx.to_h
+          v = h['key'] || h[:key] || h['trackingId'] || h[:trackingId]
+          next if v.nil?
+          return nil unless v.instance_of?(String)
+          next if v.empty?
+          return nil unless second.nil?
+
+          first.nil? ? first = v : second = v
+        end
+        return first || '' if second.nil?
+
+        (first <=> second) <= 0 ? "#{first}|#{second}" : "#{second}|#{first}"
       end
 
       def contexts_to_list(context)
