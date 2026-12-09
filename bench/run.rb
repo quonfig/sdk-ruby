@@ -25,9 +25,9 @@
 #   default. Before measuring, the runner flushes the client's own reporter
 #   once and fails unless the sink received a POST (see #confirm_telemetry
 #   for the miss scenario).
-# - context_mode "per_call": the context hash literal is built inside the
-#   timed loop on every operation (a lambda whose body is the literal, made
-#   from scenarios.yaml). "reused": built once before the loop.
+# - context_mode "per_call": a fresh nested context hash is built inside the
+#   timed loop on every operation (see #context_builder). "reused": built
+#   once before the loop.
 # - miss: get_bool(key, default: false), the way an application reads an
 #   optional key; the default coming back is "not found".
 # - allocs_per_op: GC.stat(:total_allocated_objects) delta over the measured
@@ -37,6 +37,7 @@
 #   not count bytes exactly, so bytes_per_op is null.
 
 require 'json'
+require 'open3'
 require 'optparse'
 require 'time'
 require 'yaml'
@@ -113,18 +114,27 @@ module QuonfigBench
     Quonfig::Client.new(**opts)
   end
 
-  # A lambda whose body is a Ruby hash literal equal to +context+, so calling
-  # it builds the nested hash from literal values the way request code does.
+  # A lambda that builds a fresh nested hash equal to +context+ on every
+  # call, the way a hash literal in request code does: one new Hash per level,
+  # holding the same frozen strings and numbers (a frozen string literal is
+  # not reallocated either).
   def context_builder(context)
-    source = "# frozen_string_literal: true\n-> { #{ruby_literal(context)} }"
-    eval(source, binding, __FILE__, __LINE__) # rubocop:disable Security/Eval
+    template = deep_freeze(context)
+    -> { fresh_hash(template) }
   end
 
-  def ruby_literal(value)
+  def fresh_hash(template)
+    hash = {}
+    template.each { |k, v| hash[k] = v.is_a?(Hash) ? fresh_hash(v) : v }
+    hash
+  end
+
+  def deep_freeze(value)
     case value
-    when Hash then "{ #{value.map { |k, v| "#{ruby_literal(k)} => #{ruby_literal(v)}" }.join(', ')} }"
-    when Array then "[#{value.map { |v| ruby_literal(v) }.join(', ')}]"
-    when String, Integer, Float, true, false, nil then value.inspect
+    when Hash then value.each_value { |v| deep_freeze(v) }.freeze
+    when Array then value.each { |v| deep_freeze(v) }.freeze
+    when Integer, Float, true, false, nil then value
+    when String then value.freeze
     else raise ArgumentError, "unsupported context value #{value.inspect}"
     end
   end
@@ -267,18 +277,26 @@ module QuonfigBench
   # <version>+<short sha>.
   def sdk_version
     root = File.expand_path('..', __dir__)
-    sha = `git -C #{root} rev-parse --short HEAD 2>/dev/null`.strip
-    tag = `git -C #{root} describe --tags --exact-match HEAD 2>/dev/null`.strip
+    sha = git_output(root, 'rev-parse', '--short', 'HEAD')
+    tag = git_output(root, 'describe', '--tags', '--exact-match', 'HEAD')
     return Quonfig::VERSION if sha.empty? || tag == "v#{Quonfig::VERSION}"
 
     "#{Quonfig::VERSION}+#{sha}"
+  end
+
+  def git_output(root, *args)
+    out, status = Open3.capture2('git', '-C', root, *args, err: File::NULL)
+    status.success? ? out.strip : ''
+  rescue SystemCallError
+    ''
   end
 
   def cpu_name
     arch = RbConfig::CONFIG['host_cpu']
     model =
       if RUBY_PLATFORM.include?('darwin')
-        `sysctl -n machdep.cpu.brand_string 2>/dev/null`.strip
+        out, status = Open3.capture2('sysctl', '-n', 'machdep.cpu.brand_string', err: File::NULL)
+        status.success? ? out.strip : ''
       elsif File.exist?('/proc/cpuinfo')
         File.read('/proc/cpuinfo')[/^model name\s*:\s*(.+)$/, 1].to_s.strip
       end
