@@ -56,6 +56,15 @@ module Quonfig
 
     MAX_SAFE_INTEGER = (2**53) - 1
 
+    EMPTY_SEG_PATH = [].freeze
+    private_constant :EMPTY_SEG_PATH
+
+    # resolve_segment answers ([found, in_segment]); shared, never mutated.
+    SEGMENT_MISSING = [false, false].freeze
+    SEGMENT_IN = [true, true].freeze
+    SEGMENT_OUT = [true, false].freeze
+    private_constant :SEGMENT_MISSING, :SEGMENT_IN, :SEGMENT_OUT
+
     # Timestamp grammar for PROP_BEFORE / PROP_AFTER; see #date_to_millis.
     INTEGER_STRING = /\A-?[0-9]+\z/
     RFC3339_TIMESTAMP = /
@@ -77,8 +86,14 @@ module Quonfig
     attr_reader :store
     attr_accessor :project_env_id, :env_id
 
+    # Compiled PROP_MATCHES patterns kept per evaluator. Patterns come from
+    # configs, so the set is small; past the cap a pattern is compiled per
+    # evaluation as before.
+    REGEXP_CACHE_MAX = 1_000
+
     def initialize(store, project_env_id: 0, env_id: nil, namespace: nil, base_client: nil)
       @store = store
+      @regexp_cache = Concurrent::Map.new
       @project_env_id = project_env_id
       @env_id = env_id
       @namespace = namespace
@@ -114,37 +129,34 @@ module Quonfig
       Quonfig::Context.new(context)
     end
 
-    def hget(hash, *keys)
+    # +hash+[+sym+] if present, else +hash+[+str+], else nil. Configs from
+    # JSON have String keys and test helpers may use Symbols; both spellings
+    # are passed in (a Symbol and a frozen String literal) so a lookup
+    # allocates nothing. Symbol first, as before.
+    def hget(hash, sym, str)
       return nil if hash.nil?
+      return hash[sym] if hash.key?(sym)
+      return hash[str] if hash.key?(str)
 
-      keys.each do |k|
-        return hash[k] if hash.key?(k)
-
-        sk = k.to_s
-        return hash[sk] if hash.key?(sk)
-
-        sym = k.to_sym
-        return hash[sym] if hash.key?(sym)
-      end
       nil
     end
 
     def default_rules_of(config)
-      default = hget(config, :default)
-      rules = hget(default, :rules) || []
+      default = hget(config, :default, 'default')
+      rules = hget(default, :rules, 'rules') || []
       Array(rules)
     end
 
     def config_environment(config)
-      hget(config, :environment)
+      hget(config, :environment, 'environment')
     end
 
     def env_id_of(env)
-      hget(env, :id)
+      hget(env, :id, 'id')
     end
 
     def env_rules(env)
-      Array(hget(env, :rules) || [])
+      Array(hget(env, :rules, 'rules') || [])
     end
 
     # --- Rule evaluation ------------------------------------------------
@@ -154,12 +166,12 @@ module Quonfig
     # reference cycle instead of recursing until SystemStackError
     # (qfg-9dxb.7). It is a path, not a global visited set, so a diamond (two
     # segments that both reference a third) still resolves.
-    def evaluate_rules(rules, context, config, seg_path = [])
+    def evaluate_rules(rules, context, config, seg_path = EMPTY_SEG_PATH)
       rules.each_with_index do |rule, index|
-        criteria = Array(hget(rule, :criteria) || [])
+        criteria = Array(hget(rule, :criteria, 'criteria') || [])
         next unless all_criteria_match?(criteria, context, config, seg_path)
 
-        value_hash = hget(rule, :value)
+        value_hash = hget(rule, :value, 'value')
         return EvalResult.new(value: value_hash, rule_index: index, config: config)
       end
       nil
@@ -175,11 +187,12 @@ module Quonfig
     # context-exists / missing-context semantics (e.g. PROP_IS_NOT_ONE_OF is
     # true when context is missing).
     def evaluate_criterion(criterion, context, config, seg_path)
-      property_name = hget(criterion, :propertyName) || ''
-      operator = hget(criterion, :operator)
-      match_value = hget(criterion, :valueToMatch)
+      property_name = hget(criterion, :propertyName, 'propertyName') || ''
+      operator = hget(criterion, :operator, 'operator')
+      match_value = hget(criterion, :valueToMatch, 'valueToMatch')
 
-      context_value, context_exists = lookup_context(context, property_name)
+      context_value = lookup_context_value(context, property_name)
+      context_exists = !context_value.nil?
 
       case operator
       when OP_NOT_SET, nil
@@ -190,10 +203,14 @@ module Quonfig
 
       when OP_PROP_IS_ONE_OF, OP_PROP_IS_NOT_ONE_OF
         if context_exists && match_value
-          match_strings = get_string_list(match_value)
-          if match_strings
-            context_strings = to_string_slice(context_value)
-            match_found = context_strings.any? { |cv| match_strings.include?(cv) }
+          match_list = raw_string_list(match_value)
+          if match_list
+            match_found =
+              if context_value.is_a?(Array)
+                context_value.any? { |cv| string_list_include?(match_list, to_s_nil(cv)) }
+              else
+                string_list_include?(match_list, to_s_nil(context_value))
+              end
             return match_found == (operator == OP_PROP_IS_ONE_OF)
           end
         end
@@ -201,10 +218,10 @@ module Quonfig
 
       when OP_PROP_STARTS_WITH_ONE_OF, OP_PROP_DOES_NOT_START_WITH_ONE_OF
         if context_exists && match_value
-          match_strings = get_string_list(match_value)
-          if match_strings
+          match_list = raw_string_list(match_value)
+          if match_list
             cv = to_s_nil(context_value)
-            match_found = match_strings.any? { |p| cv.start_with?(p) }
+            match_found = match_list.any? { |p| cv.start_with?(to_s_nil(p)) }
             return match_found == (operator == OP_PROP_STARTS_WITH_ONE_OF)
           end
         end
@@ -212,10 +229,10 @@ module Quonfig
 
       when OP_PROP_ENDS_WITH_ONE_OF, OP_PROP_DOES_NOT_END_WITH_ONE_OF
         if context_exists && match_value
-          match_strings = get_string_list(match_value)
-          if match_strings
+          match_list = raw_string_list(match_value)
+          if match_list
             cv = to_s_nil(context_value)
-            match_found = match_strings.any? { |p| cv.end_with?(p) }
+            match_found = match_list.any? { |p| cv.end_with?(to_s_nil(p)) }
             return match_found == (operator == OP_PROP_ENDS_WITH_ONE_OF)
           end
         end
@@ -223,20 +240,20 @@ module Quonfig
 
       when OP_PROP_CONTAINS_ONE_OF, OP_PROP_DOES_NOT_CONTAIN_ONE_OF
         if context_exists && match_value
-          match_strings = get_string_list(match_value)
-          if match_strings
+          match_list = raw_string_list(match_value)
+          if match_list
             cv = to_s_nil(context_value)
-            match_found = match_strings.any? { |p| cv.include?(p) }
+            match_found = match_list.any? { |p| cv.include?(to_s_nil(p)) }
             return match_found == (operator == OP_PROP_CONTAINS_ONE_OF)
           end
         end
         operator == OP_PROP_DOES_NOT_CONTAIN_ONE_OF
 
       when OP_PROP_MATCHES, OP_PROP_DOES_NOT_MATCH
-        mv = hget(match_value, :value)
+        mv = hget(match_value, :value, 'value')
         if context_exists && context_value.is_a?(String) && mv.is_a?(String)
           begin
-            re = REGEX_TIMEOUT_SUPPORTED ? Regexp.new(mv, timeout: REGEX_MATCH_TIMEOUT_SECONDS) : Regexp.new(mv)
+            re = compiled_regexp(mv)
             matched = re.match?(context_value)
             return matched == (operator == OP_PROP_MATCHES)
           rescue RegexpError
@@ -248,7 +265,7 @@ module Quonfig
       when OP_HIERARCHICAL_MATCH
         if context_exists && match_value
           cv = to_s_nil(context_value)
-          mv = to_s_nil(hget(match_value, :value))
+          mv = to_s_nil(hget(match_value, :value, 'value'))
           return cv.start_with?(mv)
         end
         false
@@ -264,7 +281,7 @@ module Quonfig
       when OP_PROP_GREATER_THAN, OP_PROP_GREATER_THAN_OR_EQUAL,
            OP_PROP_LESS_THAN, OP_PROP_LESS_THAN_OR_EQUAL
         if context_exists && match_value && context_value.is_a?(Numeric)
-          mv = hget(match_value, :value)
+          mv = hget(match_value, :value, 'value')
           return false unless numeric_value?(mv)
 
           cmp = compare_numbers(context_value, mv)
@@ -282,7 +299,7 @@ module Quonfig
       when OP_PROP_BEFORE, OP_PROP_AFTER
         if context_exists && match_value
           context_millis = date_to_millis(context_value)
-          match_millis = date_to_millis(hget(match_value, :value))
+          match_millis = date_to_millis(hget(match_value, :value, 'value'))
           if context_millis && match_millis
             return operator == OP_PROP_BEFORE ? context_millis < match_millis : context_millis > match_millis
           end
@@ -290,7 +307,7 @@ module Quonfig
         false
 
       when OP_PROP_SEMVER_LESS_THAN, OP_PROP_SEMVER_EQUAL, OP_PROP_SEMVER_GREATER_THAN
-        mv = hget(match_value, :value)
+        mv = hget(match_value, :value, 'value')
         if context_exists && context_value.is_a?(String) && mv.is_a?(String)
           sv_ctx = SemanticVersion.parse_quietly(context_value, allow_abbreviated: true)
           sv_mv  = SemanticVersion.parse_quietly(mv, allow_abbreviated: true)
@@ -308,7 +325,7 @@ module Quonfig
       when OP_IS_PRESENT, OP_IS_NOT_PRESENT
         # Presence is type-agnostic: empty string "", 0, and false are all
         # PRESENT. Only nil / missing key (incl. nested) is NOT present.
-        # `lookup_context` already returns context_exists=true iff the
+        # `lookup_context_value` already gives context_exists=true iff the
         # resolved value is non-nil — exactly the semantic we need. Do not
         # use ActiveSupport's #present? / #blank? here: they treat "" and
         # false as blank, which is the wrong behaviour for this operator.
@@ -318,7 +335,7 @@ module Quonfig
 
       when OP_IN_SEG, OP_NOT_IN_SEG
         if match_value
-          segment_key = to_s_nil(hget(match_value, :value))
+          segment_key = to_s_nil(hget(match_value, :value, 'value'))
           found, result = resolve_segment(segment_key, context, config, seg_path)
           return operator == OP_NOT_IN_SEG unless found
 
@@ -331,37 +348,47 @@ module Quonfig
       end
     end
 
-    def lookup_context(context, property_name)
-      return [(Time.now.utc.to_f * 1000).to_i, true] if MAGIC_CURRENT_TIME_PROPS.include?(property_name)
+    # The context value for +property_name+ (nil when absent). The property
+    # exists exactly when this is non-nil.
+    def lookup_context_value(context, property_name)
+      return (Time.now.utc.to_f * 1000).to_i if MAGIC_CURRENT_TIME_PROPS.include?(property_name)
+      return nil if property_name.nil? || property_name.empty?
 
-      return [nil, false] if property_name.nil? || property_name.empty?
+      context.get(property_name)
+    end
 
-      value = context.get(property_name)
-      [value, !value.nil?]
+    # The Regexp for pattern +src+, compiled once. Raises RegexpError for an
+    # invalid pattern (never cached), which the caller turns into "no match".
+    def compiled_regexp(src)
+      cached = @regexp_cache[src]
+      return cached if cached
+
+      re = REGEX_TIMEOUT_SUPPORTED ? Regexp.new(src, timeout: REGEX_MATCH_TIMEOUT_SECONDS) : Regexp.new(src)
+      @regexp_cache[src] = re if @regexp_cache.size < REGEXP_CACHE_MAX
+      re
     end
 
     # --- Segment resolution -------------------------------------------
 
     def resolve_segment(segment_key, context, config, seg_path)
-      return [false, false] if segment_key.nil? || segment_key.empty?
+      return SEGMENT_MISSING if segment_key.nil? || segment_key.empty?
 
       # A reference back onto the current evaluation path is a cycle. Treat
       # it like a missing segment (IN_SEG false, NOT_IN_SEG true), matching
       # sdk-go (qfg-9dxb.4).
-      current_key = hget(config, :key).to_s
-      return [false, false] if segment_key == current_key || seg_path.include?(segment_key)
+      current_key = hget(config, :key, 'key').to_s
+      return SEGMENT_MISSING if segment_key == current_key || seg_path.include?(segment_key)
 
       seg_config = @store.get(segment_key)
-      return [false, false] if seg_config.nil?
+      return SEGMENT_MISSING if seg_config.nil?
 
       # Segments have no environment-specific rules in the JSON shape; we
       # evaluate against default rules only (mirrors sdk-node behaviour —
       # evaluate_config with env_id='' falls through to default).
-      match = evaluate_rules(default_rules_of(seg_config), context, seg_config, seg_path + [current_key])
-      return [false, false] if match.nil?
+      match = evaluate_rules(default_rules_of(seg_config), context, seg_config, seg_path.dup.push(current_key))
+      return SEGMENT_MISSING if match.nil?
 
-      raw = match.raw_value
-      [true, !!raw]
+      match.raw_value ? SEGMENT_IN : SEGMENT_OUT
     end
 
     # --- Type coercion helpers ----------------------------------------
@@ -387,20 +414,19 @@ module Quonfig
       v.to_i.to_s
     end
 
-    def to_string_slice(v)
-      return [] if v.nil?
-      return v.map { |i| to_s_nil(i) } if v.is_a?(Array)
-
-      [to_s_nil(v)]
-    end
-
-    def get_string_list(value_hash)
+    # The stored match list of a string_list Value, uncopied (nil unless it
+    # is an Array). Callers compare each element through #to_s_nil, so no
+    # converted list is built per evaluation.
+    def raw_string_list(value_hash)
       return nil if value_hash.nil?
 
-      raw = hget(value_hash, :value)
-      return nil unless raw.is_a?(Array)
+      raw = hget(value_hash, :value, 'value')
+      raw.is_a?(Array) ? raw : nil
+    end
 
-      raw.map { |i| to_s_nil(i) }
+    # True if any element of +raw_list+, in canonical string form, == +str+.
+    def string_list_include?(raw_list, str)
+      raw_list.any? { |m| to_s_nil(m) == str }
     end
 
     def numeric_value?(v)
@@ -431,11 +457,11 @@ module Quonfig
     def extract_int_range(value_hash)
       min = -(2**53) + 1 # approx Number.MIN_SAFE_INTEGER
       max = (2**53) - 1
-      raw = hget(value_hash, :value)
+      raw = hget(value_hash, :value, 'value')
       return [min, max] unless raw.is_a?(Hash)
 
-      start_v = to_float(hget(raw, :start))
-      end_v = to_float(hget(raw, :end))
+      start_v = to_float(hget(raw, :start, 'start'))
+      end_v = to_float(hget(raw, :end, 'end'))
       [start_v || min, end_v || max]
     end
 
@@ -538,21 +564,23 @@ module Quonfig
     def self.targeting_rules?(config)
       return false if config.nil?
 
-      rules = []
-      %i[default environment].each do |section_key|
-        section = config[section_key.to_s] || config[section_key]
-        next if section.nil?
-
-        section_rules = section['rules'] || section[:rules] || []
-        rules.concat(section_rules)
-      end
-
-      rules.any? do |rule|
-        criteria = rule['criteria'] || rule[:criteria] || []
-        criteria.any? { |c| (c['operator'] || c[:operator]) != 'ALWAYS_TRUE' }
-      end
+      section_targets?(config['default'] || config[:default]) ||
+        section_targets?(config['environment'] || config[:environment])
     end
     private_class_method :targeting_rules?
+
+    def self.section_targets?(section)
+      return false if section.nil?
+
+      rules = section['rules'] || section[:rules]
+      return false if rules.nil?
+
+      rules.any? do |rule|
+        criteria = rule['criteria'] || rule[:criteria]
+        !criteria.nil? && criteria.any? { |c| (c['operator'] || c[:operator]) != 'ALWAYS_TRUE' }
+      end
+    end
+    private_class_method :section_targets?
 
     # Raw underlying value without type coercion.
     def raw_value
