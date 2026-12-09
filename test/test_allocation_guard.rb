@@ -23,22 +23,9 @@ class TestAllocationGuard < Minitest::Test
   READS = 1_000
 
   # [scenario, case] => [ceiling telemetry off, ceiling telemetry default],
-  # per Ruby minor. Each ceiling is the measured count plus one. 3.4 has no
-  # local measurement yet (none was installed): it starts from the 3.3
-  # numbers and is corrected from CI's output.
-  CEILINGS_3_3 = {
-    %w[flag-static static] => [8, 10],
-    %w[flag-targeted listed] => [15, 20],
-    %w[flag-targeted segment] => [20, 25],
-    %w[flag-targeted rollout-in] => [33, 38],
-    %w[flag-targeted rollout-out] => [33, 38],
-    %w[flag-targeted default] => [20, 25],
-    %w[log-level a] => [20, 23],
-    %w[log-level b] => [20, 23],
-    %w[log-level c] => [29, 32],
-    %w[log-level d] => [20, 23],
-    %w[miss miss] => [6, 6]
-  }.freeze
+  # per Ruby minor. Each ceiling is the measured count plus one: 3.2 and 3.3
+  # measured locally (3.2.7, 3.3.10) and in CI (3.2.11, 3.3.13), 3.4 in CI
+  # (3.4.12).
   CEILINGS = {
     '3.2' => {
       %w[flag-static static] => [7, 9],
@@ -53,8 +40,32 @@ class TestAllocationGuard < Minitest::Test
       %w[log-level d] => [19, 22],
       %w[miss miss] => [5, 5]
     }.freeze,
-    '3.3' => CEILINGS_3_3,
-    '3.4' => CEILINGS_3_3
+    '3.3' => {
+      %w[flag-static static] => [8, 10],
+      %w[flag-targeted listed] => [15, 20],
+      %w[flag-targeted segment] => [20, 25],
+      %w[flag-targeted rollout-in] => [33, 38],
+      %w[flag-targeted rollout-out] => [33, 38],
+      %w[flag-targeted default] => [20, 25],
+      %w[log-level a] => [20, 23],
+      %w[log-level b] => [20, 23],
+      %w[log-level c] => [29, 32],
+      %w[log-level d] => [20, 23],
+      %w[miss miss] => [6, 6]
+    }.freeze,
+    '3.4' => {
+      %w[flag-static static] => [6, 8],
+      %w[flag-targeted listed] => [13, 18],
+      %w[flag-targeted segment] => [17, 22],
+      %w[flag-targeted rollout-in] => [29, 34],
+      %w[flag-targeted rollout-out] => [29, 34],
+      %w[flag-targeted default] => [17, 22],
+      %w[log-level a] => [17, 20],
+      %w[log-level b] => [17, 20],
+      %w[log-level c] => [25, 28],
+      %w[log-level d] => [17, 20],
+      %w[miss miss] => [5, 5]
+    }.freeze
   }.freeze
 
   def setup
