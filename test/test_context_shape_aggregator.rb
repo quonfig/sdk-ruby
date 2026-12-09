@@ -123,4 +123,47 @@ class TestContextShapeAggregator < Minitest::Test
     refute_nil event
     assert_equal({ 'key' => 2, 'is_admin' => 5 }, event['contextShapes']['shapes'][0]['fieldTypes'])
   end
+
+  # A push that races a flush must not hide its context's shapes from the
+  # next window (review of PR #94). Replays one interleaving deterministically
+  # on one thread: reader X is between adding its shape and recording it as
+  # seen when the reporter flushes, and reader Z pushes during the flush. X's
+  # context is then pushed again in the new window and must be reported.
+  def test_push_racing_a_flush_still_reports_the_context_in_the_next_window
+    aggregator = Quonfig::Telemetry::ContextShapeAggregator.new(max_shapes: 1000)
+    x = Quonfig::Context.new('user' => { 'key' => 'u1' })
+    z = Quonfig::Context.new('device' => { 'os' => 'ios' })
+    set = aggregator.data
+    first_window = nil
+    z_pushed = false
+    push_z = lambda do
+      next if z_pushed
+
+      z_pushed = true
+      aggregator.push(z)
+    end
+
+    # Reporter, part way through the flush: Z's push lands here.
+    set.define_singleton_method(:clear) do
+      result = super()
+      push_z.call
+      result
+    end
+    # Reader X, after adding its shape and before marking it seen: the
+    # reporter flushes, and Z pushes if the flush gave it no earlier slot.
+    set.define_singleton_method(:add) do |item|
+      result = super(item)
+      if item[0] == 'user' && first_window.nil?
+        first_window = aggregator.prepare_data
+        push_z.call
+      end
+      result
+    end
+
+    aggregator.push(x)
+    assert_equal({ 'user' => { 'key' => 2 } }, first_window)
+
+    5.times { aggregator.push(x) }
+    assert_equal({ 'device' => { 'os' => 2 }, 'user' => { 'key' => 2 } }, aggregator.prepare_data)
+  end
 end

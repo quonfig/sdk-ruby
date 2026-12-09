@@ -18,13 +18,28 @@ module Quonfig
       end
       self.fast_path = true
 
-      attr_reader :data, :fast_path_skips
+      # One telemetry window: the shape tuples (+data+) plus +seen+, a mirror
+      # of them as name => key => type => true that the fast path tests
+      # without allocating a tuple, and +seen_count+, the number of shapes in
+      # +seen+. A shape is added to +data+ before +seen+, so within a window
+      # +seen+ never holds a shape that +data+ lacks. #prepare_data replaces
+      # the whole window with one assignment, so a push racing a flush works
+      # on one window or the other, never on +data+ of one and +seen+ of the
+      # other.
+      Window = Struct.new(:data, :seen, :seen_count)
+      private_constant :Window
+
+      attr_reader :fast_path_skips
 
       def initialize(max_shapes:)
         @max_shapes = max_shapes
-        @data = Concurrent::Set.new
-        reset_seen
+        @window = new_window(Concurrent::Set.new)
         @fast_path_skips = 0
+      end
+
+      # The current window's shape tuples.
+      def data
+        @window.data
       end
 
       # Record every property of every named context in +context+.
@@ -37,9 +52,12 @@ module Quonfig
       def push(context)
         return if @max_shapes <= 0
         return if context.nil?
-        return if @data.size >= @max_shapes
 
-        if self.class.fast_path && context.is_a?(Quonfig::Context) && all_seen?(context)
+        window = @window
+        data = window.data
+        return if data.size >= @max_shapes
+
+        if self.class.fast_path && context.is_a?(Quonfig::Context) && all_seen?(window, context)
           @fast_path_skips += 1
           return
         end
@@ -48,13 +66,13 @@ module Quonfig
           next unless hash.is_a?(Hash)
 
           hash.each_pair do |key, value|
-            next if @data.size >= @max_shapes
+            next if data.size >= @max_shapes
 
             name_s = name.to_s
             key_s = key.to_s
             type = Quonfig::Telemetry::ContextShape.field_type_number(value)
-            @data.add [name_s, key_s, type]
-            mark_seen(name_s, key_s, type)
+            data.add [name_s, key_s, type]
+            mark_seen(window, name_s, key_s, type)
           end
         end
       end
@@ -62,9 +80,9 @@ module Quonfig
       # Fold the raw tuples into { name => { key => type, ... }, ... }.
       # Clears the underlying set.
       def prepare_data
-        duped = @data.dup
-        @data.clear
-        reset_seen
+        window = @window
+        @window = new_window(Concurrent::Set.new)
+        duped = window.data.dup
 
         duped.each_with_object({}) do |(name, key, type), acc|
           acc[name] ||= {}
@@ -76,7 +94,7 @@ module Quonfig
       # matching api-telemetry's ContextShapesSchema. Returns +nil+ when
       # there is nothing to ship — the reporter should skip empty events.
       def drain_event
-        return nil if @data.empty?
+        return nil if @window.data.empty?
 
         shapes = prepare_data.map do |name, field_types|
           { 'name' => name, 'fieldTypes' => field_types }
@@ -87,29 +105,25 @@ module Quonfig
 
       private
 
-      # @seen mirrors @data as name => key => type => true, so the fast path
-      # can test membership without allocating a tuple. It holds only shapes
-      # added to @data in the current window; @seen_count counts them.
-      def reset_seen
-        @seen = Concurrent::Map.new
-        @seen_count = Concurrent::AtomicFixnum.new(0)
+      def new_window(data)
+        Window.new(data, Concurrent::Map.new, Concurrent::AtomicFixnum.new(0))
       end
 
-      def mark_seen(name, key, type)
-        by_key = @seen.compute_if_absent(name) { Concurrent::Map.new }
+      def mark_seen(window, name, key, type)
+        by_key = window.seen.compute_if_absent(name) { Concurrent::Map.new }
         types = by_key.compute_if_absent(key) { Concurrent::Map.new }
-        @seen_count.increment if types.put_if_absent(type, true).nil?
+        window.seen_count.increment if types.put_if_absent(type, true).nil?
       end
 
-      def all_seen?(context)
-        # Shapes removed from @data other than by prepare_data leave @seen
-        # stale: start it again and take the full path.
-        if @data.size < @seen_count.value
-          reset_seen
+      def all_seen?(window, context)
+        # Shapes removed from +data+ other than by prepare_data leave +seen+
+        # stale: keep the shapes, start +seen+ again and take the full path.
+        if window.data.size < window.seen_count.value
+          @window = new_window(window.data) if @window.equal?(window)
           return false
         end
 
-        seen = @seen
+        seen = window.seen
         context.contexts.each do |name, named|
           hash = named.respond_to?(:to_h) ? named.to_h : named
           by_key = name.instance_of?(String) && hash.is_a?(Hash) ? seen[name] : nil
