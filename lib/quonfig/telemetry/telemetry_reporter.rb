@@ -135,10 +135,17 @@ module Quonfig
         @example_contexts_aggregator&.record(context)
       end
 
-      def record_evaluation(**kwargs)
+      # Same keywords as EvaluationSummariesAggregator#record, spelled out so
+      # a call does not allocate a keyword Hash.
+      def record_evaluation(config_id:, config_key:, config_type:, conditional_value_index:,
+                            weighted_value_index: nil, selected_value: nil, reason: 0)
         return if @queue.disabled?
 
-        @evaluation_summaries_aggregator&.record(**kwargs)
+        @evaluation_summaries_aggregator&.record(
+          config_id: config_id, config_key: config_key, config_type: config_type,
+          conditional_value_index: conditional_value_index, weighted_value_index: weighted_value_index,
+          selected_value: selected_value, reason: reason
+        )
       end
 
       def start

@@ -172,7 +172,7 @@ module Quonfig
         next unless all_criteria_match?(criteria, context, config, seg_path)
 
         value_hash = hget(rule, :value, 'value')
-        return EvalResult.new(value: value_hash, rule_index: index, config: config)
+        return EvalResult.matched(value_hash, index, config)
       end
       nil
     end
@@ -521,6 +521,20 @@ module Quonfig
 
     def initialize(value:, rule_index:, config:, weighted_value_index: nil, reportable_value: nil,
                    hash_property_missing: false)
+      init_fields(value, rule_index, config, weighted_value_index, reportable_value, hash_property_missing)
+    end
+
+    # An EvalResult with no weighted variant, built without the keyword Hash
+    # that Class#new allocates for #initialize's keywords. Read path only.
+    def self.matched(value, rule_index, config, reportable_value = nil)
+      result = allocate
+      result.send(:init_fields, value, rule_index, config, nil, reportable_value, false)
+      result
+    end
+
+    private
+
+    def init_fields(value, rule_index, config, weighted_value_index, reportable_value, hash_property_missing)
       @value = value
       @rule_index = rule_index
       @config = config
@@ -535,6 +549,8 @@ module Quonfig
       # `*****<5-md5>` hash form).
       @reportable_value = reportable_value
     end
+
+    public
 
     # Integer reason code for telemetry. Mirrors sdk-node's computeReason:
     # SPLIT when a weighted variant is picked, STATIC when the first rule

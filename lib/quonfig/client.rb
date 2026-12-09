@@ -20,6 +20,9 @@ module Quonfig
   class Client
     LOG = Quonfig::InternalLogger.new(self)
 
+    NUMERIC_TYPES = [Integer, Float].freeze
+    private_constant :NUMERIC_TYPES
+
     # Errors that make a read of a present key fail (qfg-zvyy). Each one is
     # handled by #failed_read: the caller's default, nil, or the error.
     READ_FAILURES = [
@@ -1378,10 +1381,15 @@ module Quonfig
       config = result.config
       return if config.nil?
 
+      config_type = config_field(config, 'type', :type)
+      # The summaries aggregator drops log_level evaluations, so do not build
+      # the summary arguments for them.
+      return if config_type == 'log_level'
+
       @telemetry_reporter.record_evaluation(
-        config_id: config_field(config, :id),
-        config_key: config_field(config, :key),
-        config_type: config_field(config, :type),
+        config_id: config_field(config, 'id', :id),
+        config_key: config_field(config, 'key', :key),
+        config_type: config_type,
         conditional_value_index: result.rule_index,
         weighted_value_index: result.weighted_value_index,
         # Confidential / decryptWith values ship as the `*****<hash>` redacted
@@ -1393,10 +1401,12 @@ module Quonfig
       LOG.debug "[quonfig] Telemetry record_evaluation error: #{e.class}: #{e.message}"
     end
 
-    def config_field(config, key)
+    # +config+[+str+] || +config+[+sym+]; both spellings passed so the
+    # lookup allocates nothing.
+    def config_field(config, str, sym)
       return nil if config.nil?
 
-      config[key.to_s] || config[key.to_sym]
+      config[str] || config[sym]
     end
 
     # Feed every evaluated context into the telemetry aggregators. A no-op
@@ -2414,7 +2424,7 @@ module Quonfig
       value = unwrap_for_read(result)
       return nil if value.nil?
 
-      if [Integer, Float].include?(expected_type)
+      if NUMERIC_TYPES.include?(expected_type)
         typed_number(key, result, value, expected_type)
       elsif expected_type == :bool
         typed_bool(key, result)
@@ -2455,7 +2465,7 @@ module Quonfig
     # true/false is a bool.
     def typed_bool(key, result)
       raw = result.raw_value
-      raise Quonfig::Errors::TypeMismatchError.new(key, 'Boolean', raw) unless [true, false].include?(raw)
+      raise Quonfig::Errors::TypeMismatchError.new(key, 'Boolean', raw) unless raw.equal?(true) || raw.equal?(false)
 
       raw
     end

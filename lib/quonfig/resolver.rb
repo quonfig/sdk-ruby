@@ -90,12 +90,8 @@ module Quonfig
         # No weighted rollout on this path, so no variant index, no missing
         # hash property and no selected variant to track.
         resolved_value = resolve_value_on_path(eval_result.value, config, context, EMPTY_KEY_PATH)
-        return EvalResult.new(
-          value: resolved_value,
-          rule_index: eval_result.rule_index,
-          config: config,
-          reportable_value: redacted_reportable_value(eval_result.value, force: secret)
-        )
+        return EvalResult.matched(resolved_value, eval_result.rule_index, config,
+                                  redacted_reportable_value(eval_result.value, force: secret))
       end
 
       weighted_index = nil

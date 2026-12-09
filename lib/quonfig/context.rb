@@ -49,9 +49,13 @@ module Quonfig
     # (names compare as strings, qfg-2agi.24), the rest of +left+ keeps its
     # order and +right+ follows. Internal to the read path.
     def self.for_read(left, right)
-      ctx = new
-      if left.nil? || left.empty?
-        right&.each { |name, values| ctx.send(:add_named, name, values) }
+      left_empty = left.nil? || left.empty?
+      return EMPTY_FOR_READ if left_empty && (right.nil? || right.empty?)
+
+      ctx = allocate
+      ctx.send(:reset_fields)
+      if left_empty
+        right.each { |name, values| ctx.send(:add_named, name, values) }
       elsif right.nil? || right.empty?
         left.each { |name, values| ctx.send(:add_named, name, values) }
       else
@@ -67,6 +71,10 @@ module Quonfig
 
     # True when +a+ and +b+ name the same context (+a.to_s == b.to_s+),
     # without allocating for String and Symbol names.
+    # Shared by every read with no context at all. Frozen: never mutated.
+    EMPTY_FOR_READ = new.tap { |c| c.contexts.freeze && c.instance_variable_get(:@flattened).freeze }.freeze
+    private_constant :EMPTY_FOR_READ
+
     def self.same_name?(a, b)
       return a == b if a.instance_of?(String) && b.instance_of?(String)
       return a == b if a.instance_of?(Symbol) && b.instance_of?(Symbol)
@@ -177,6 +185,11 @@ module Quonfig
     end
 
     private
+
+    def reset_fields
+      @contexts = {}
+      @flattened = {}
+    end
 
     def add_named(name, values)
       unless values.is_a?(Hash)
