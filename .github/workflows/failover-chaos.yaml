@@ -68,8 +68,8 @@ jobs:
           # qfg-7h5d.1.14: the parallel-failover hedge makes these green.
           # v2026.10.21.1 (the unit pin, qfg-6vno.7) adds the f01/f04 rule
           # that a boot the secondary rescues logs no init WARN or ERROR.
-          # qfg-8seuf.11: pinned to tag v2026.11.30, which carries the qf1 cases (contains 2e5b948).
-          ref: v2026.11.30
+          # qfg-hcu43.4: pinned to tag v2026.12.09 (adds bench/ and corpus/golden-v1/; nothing existing changed).
+          ref: v2026.12.09
 
       - name: Checkout api-delivery
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
