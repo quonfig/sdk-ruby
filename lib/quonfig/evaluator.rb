@@ -524,11 +524,14 @@ module Quonfig
       init_fields(value, rule_index, config, weighted_value_index, reportable_value, hash_property_missing)
     end
 
-    # An EvalResult with no weighted variant, built without the keyword Hash
-    # that Class#new allocates for #initialize's keywords. Read path only.
-    def self.matched(value, rule_index, config, reportable_value = nil)
+    # Same as new(value:, rule_index:, config:, ...), built without the
+    # keyword Hash that Class#new allocates for #initialize's keywords. Read
+    # path only.
+    def self.matched(value, rule_index, config, reportable_value = nil, weighted_value_index = nil,
+                     hash_property_missing = nil)
       result = allocate
-      result.send(:init_fields, value, rule_index, config, nil, reportable_value, false)
+      result.send(:init_fields, value, rule_index, config, weighted_value_index, reportable_value,
+                  hash_property_missing || false)
       result
     end
 

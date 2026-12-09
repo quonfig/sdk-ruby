@@ -107,14 +107,8 @@ module Quonfig
       # secret is always redacted, flagged confidential or not.
       reportable = redacted_reportable_value(eval_result.value, force: secret) ||
                    redacted_reportable_value(selected_variants.last, force: secret)
-      EvalResult.new(
-        value: resolved_value,
-        rule_index: eval_result.rule_index,
-        config: config,
-        weighted_value_index: weighted_index,
-        reportable_value: reportable,
-        hash_property_missing: !hash_missing.empty?
-      )
+      EvalResult.matched(resolved_value, eval_result.rule_index, config, reportable, weighted_index,
+                         !hash_missing.empty?)
     end
 
     # resolve_value plus +key_path+ (kept for the call shape; nothing
