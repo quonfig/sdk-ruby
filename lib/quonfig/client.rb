@@ -2114,9 +2114,12 @@ module Quonfig
       end
     end
 
+    # The Quonfig::Context a read evaluates against: the global context and
+    # +jit_context+ combined by the #merge_contexts rule, built once per read
+    # and shared by the evaluator and context telemetry.
     def build_context(jit_context)
       jit = jit_context == NO_DEFAULT_PROVIDED ? nil : normalize_context(jit_context)
-      merge_contexts(@global_context, jit)
+      Quonfig::Context.for_read(@global_context, jit)
     end
 
     # Combine the customer-supplied globalContext with the optional dev
