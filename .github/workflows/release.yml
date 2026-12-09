@@ -33,8 +33,8 @@ jobs:
           # Pinned to a tag (not main) so a typo in shared YAML can't
           # break every SDK's CI at once. Bump to a newer tag when
           # adopting new test cases. See integration-test-data/RELEASING.md.
-          # qfg-8seuf.11: pinned to tag v2026.11.30, which carries the qf1 cases (contains 2e5b948).
-          ref: v2026.11.30
+          # qfg-hcu43.4: pinned to tag v2026.12.09 (adds bench/ and corpus/golden-v1/; nothing existing changed).
+          ref: v2026.12.09
 
       - name: Set up Ruby ${{ matrix.ruby-version }}
         uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199  # v1.338.0

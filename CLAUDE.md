@@ -9,7 +9,15 @@ bundle install                          # install dependencies
 bundle exec rake test                   # run all tests
 bundle exec ruby test/test_FOO.rb       # run a single test file
 bundle exec rake                        # default task — runs tests
+bundle exec rake bench                  # integration-test-data bench/ runner (JSON lines; not a CI gate)
 ```
+
+`test/golden/test_golden_corpus.rb` replays integration-test-data
+`corpus/golden-v1` through the public client and pins the SHA-256 of this
+SDK's outputs (`OWN_PIN`). A read-path change must keep it identical. Set
+`QUONFIG_GOLDEN_DUMP=/tmp/out.txt` to write the stream for diffing; the report
+of differences from the reference outputs goes to `QUONFIG_GOLDEN_REPORT`
+(default `$TMPDIR/sdk-ruby-golden-v1-report.txt`) and never fails the test.
 
 ## Directory layout
 

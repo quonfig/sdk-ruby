@@ -10,6 +10,16 @@ end
 
 task default: :test
 
+# Canonical SDK benchmark (integration-test-data bench/, qfg-hcu43.4). A tool a
+# person runs, never a CI gate. See bench/run.rb.
+desc 'Run the integration-test-data bench/ scenarios; JSON lines to stdout (OUT=file to write a file)'
+task :bench do
+  args = ['bench/run.rb']
+  args += ['--out', ENV['OUT']] if ENV['OUT']
+  args << '--quick' if ENV['QUICK']
+  ruby '-Ilib', *args
+end
+
 desc 'Code coverage detail'
 task :simplecov do
   ENV['COVERAGE'] = 'true'
