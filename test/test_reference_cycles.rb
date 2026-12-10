@@ -7,8 +7,6 @@ require 'test_helper'
 # Semantics match sdk-go (qfg-9dxb.4):
 # - IN_SEG / NOT_IN_SEG cycle -> treated as a MISSING segment
 #   (IN_SEG false, NOT_IN_SEG true).
-# - decryptWith is no longer read (qfg-8seuf.11, spec 13.3 R1): a value that
-#   carries it fails at once, so a decryptWith "cycle" cannot recurse at all.
 class TestReferenceCycles < Minitest::Test
   def config(key, rules, value_type: 'string')
     {
@@ -74,27 +72,5 @@ class TestReferenceCycles < Minitest::Test
                     always('miss', type: 'string')
                   ])
     assert_equal 'hit', resolver_for(a, b, c, flag).get('the.flag', {}).unwrapped_value
-  end
-
-  # --- decryptWith ------------------------------------------------------
-
-  def confidential(key, decrypt_with)
-    config(key, [always(nil).merge('value' => { 'type' => 'string', 'value' => 'deadbeef--cafe--babe',
-                                                'confidential' => true, 'decryptWith' => decrypt_with })])
-  end
-
-  def test_decrypt_with_self_cycle_raises_decryption_error
-    key = confidential('key.a', 'key.a')
-    secret = confidential('the.secret', 'key.a')
-    err = assert_raises(Quonfig::Errors::DecryptionError) { resolver_for(key, secret).get('the.secret', {}) }
-    assert_match(/decryptWith/, err.message)
-  end
-
-  def test_decrypt_with_two_hop_cycle_raises_decryption_error
-    a = confidential('key.a', 'key.b')
-    b = confidential('key.b', 'key.a')
-    secret = confidential('the.secret', 'key.a')
-    err = assert_raises(Quonfig::Errors::DecryptionError) { resolver_for(a, b, secret).get('the.secret', {}) }
-    assert_match(/decryptWith/, err.message)
   end
 end

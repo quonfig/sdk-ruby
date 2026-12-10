@@ -8,7 +8,7 @@ require 'fileutils'
 require 'minitest/mock'
 
 # qf1 secrets through the public SDK surface (qfg-8seuf.11): datadir and wire
-# loading, per-value failure scope, R1 (no decryptWith), telemetry
+# loading, per-value failure scope, decryptWith ignored, telemetry
 # redaction, typed getters, thread safety, no-leak and the no-X25519 build.
 # Ciphertexts and keyset values come from the spec's vectors (test keys only),
 # read from the sibling integration-test-data checkout.
@@ -168,91 +168,48 @@ class TestSecrets < Minitest::Test
     assert_nil Quonfig::ConfigShape.problem(entry)
   end
 
-  # ---- R1: decryptWith is never read ------------------------------------------
+  # ---- decryptWith is gone (3.0.0, qfg-8seuf.29.10) ----------------------------
+  #
+  # The SDK neither reads nor rejects the old field: a value that still carries
+  # it has an unknown field, ignored like any other, and no key config is read.
 
-  def test_value_with_decrypt_with_fails_and_names_it
-    cfg = plain_config('legacy.secret', 'deadbeef--cafe--f00d')
-    cfg['default']['rules'][0]['value'].merge!('confidential' => true, 'decryptWith' => 'legacy.key')
-    client = client_for(cfg, plain_config('legacy.key', '0' * 64))
-    assert_equal 'd', client.get_string('legacy.secret', default: 'd')
-    err = assert_raises(Quonfig::Errors::DecryptionError) { client.get_or_raise('legacy.secret') }
-    assert_includes err.message, 'decryptWith'
-    refute_includes err.message, 'deadbeef'
-    assert_logged([/decryptWith/])
-  end
-
-  # R1 for every shape: anything but absent, nil or "" fails, and no key
-  # config is read (the named key config here would be found otherwise).
-  def test_decrypt_with_of_any_type_fails_without_reading_a_key_config
-    ['legacy.key', 1, 0, 1.5, true, false, [], ['legacy.key'], {}, { 'k' => 'v' }].each do |shape|
-      cfg = plain_config('legacy.secret', 'stored-old-ciphertext')
-      cfg['default']['rules'][0]['value'].merge!('confidential' => true, 'decryptWith' => shape)
-      store = Quonfig::ConfigStore.new('legacy.secret' => cfg, 'legacy.key' => plain_config('legacy.key', '0' * 64))
+  def test_decrypt_with_is_an_unknown_field_and_ignored
+    ['legacy.key', 1, true, ['legacy.key'], { 'k' => 'v' }].each do |shape|
+      cfg = plain_config('legacy.value', 'as-stored')
+      cfg['default']['rules'][0]['value']['decryptWith'] = shape
+      store = Quonfig::ConfigStore.new('legacy.value' => cfg, 'legacy.key' => plain_config('legacy.key', '0' * 64))
       reads = []
       store.define_singleton_method(:get) do |key|
         reads << key
         super(key)
       end
       client = Quonfig::Client.new(Quonfig::Options.new, store: store)
-      err = assert_raises(Quonfig::Errors::DecryptionError, shape.inspect) { client.get_or_raise('legacy.secret') }
-      assert_includes err.message, 'decryptWith', shape.inspect
-      refute_includes err.message, 'stored-old-ciphertext', shape.inspect
-      assert_equal 'd', client.get_string('legacy.secret', default: 'd'), shape.inspect
+      assert_equal 'as-stored', client.get_string('legacy.value'), shape.inspect
       refute_includes reads, 'legacy.key', "#{shape.inspect} read the key config"
     end
-    assert_logged([/decryptWith/])
   end
 
-  def test_absent_nil_or_empty_decrypt_with_is_a_plain_value
-    [nil, ''].each do |shape|
-      cfg = plain_config('plain.value', 'as-stored')
-      cfg['default']['rules'][0]['value']['decryptWith'] = shape
-      assert_equal 'as-stored', client_for(cfg).get_string('plain.value'), shape.inspect
-    end
-  end
-
-  # A provided (ENV_VAR) value carrying decryptWith fails too: R1 runs before
-  # every other branch.
-  def test_decrypt_with_on_a_provided_value_fails
-    cfg = plain_config('legacy.provided', nil)
-    cfg['default']['rules'][0]['value'] = { 'type' => 'provided', 'decryptWith' => 'legacy.key',
-                                            'value' => { 'source' => 'ENV_VAR', 'lookup' => 'HOME' } }
-    err = assert_raises(Quonfig::Errors::DecryptionError) { client_for(cfg).get_or_raise('legacy.provided') }
-    assert_includes err.message, 'decryptWith'
-  end
-
-  # Spec 10.2 forbids decryptWith in secrets/; R1 applies there too.
-  def test_decrypt_with_on_a_secret_value_fails
-    cfg = secret_config(positive('short-ascii')['ciphertext'])
-    cfg['default']['rules'][0]['value']['decryptWith'] = 'legacy.key'
-    with_keysets(vectors['positiveEnv']) do
-      err = assert_raises(Quonfig::Errors::DecryptionError) { client_for(cfg).get_or_raise(KEY) }
-      assert_includes err.message, 'decryptWith'
-    end
-  end
-
-  # R1 beats the secret path in datadir mode too: a secrets/ document whose
-  # value carries decryptWith fails with the decryptWith error even though
-  # its qf1 value would decrypt.
-  def test_decrypt_with_in_a_datadir_secret_fails_before_decrypting
-    make_workspace
+  def test_decrypt_with_on_a_secret_value_is_ignored_and_the_secret_decrypts
     p = positive('short-ascii')
-    write_doc('secrets', workspace_doc(KEY, 'secret', { 'type' => 'string', 'value' => p['ciphertext'],
-                                                        'confidential' => true, 'decryptWith' => 'legacy.key' }))
+    cfg = secret_config(p['ciphertext'])
+    cfg['default']['rules'][0]['value']['decryptWith'] = 'legacy.key'
     with_keysets(vectors['positiveEnv']) do
-      client = datadir_client
-      err = assert_raises(Quonfig::Errors::DecryptionError) { client.get_or_raise(KEY) }
-      assert_includes err.message, 'decryptWith'
-      assert_nil err.qf1_code
-      client.stop
+      assert_equal p['plaintext'], client_for(cfg).get_string(KEY)
     end
   end
 
-  def test_decrypt_with_fails_even_without_confidential
-    cfg = plain_config('legacy.secret', 'ct')
-    cfg['default']['rules'][0]['value']['decryptWith'] = 'legacy.key'
-    client = client_for(cfg, plain_config('legacy.key', '0' * 64))
-    assert_raises(Quonfig::Errors::DecryptionError) { client.get_or_raise('legacy.secret') }
+  def test_decryption_error_exposes_code_and_keeps_qf1_code
+    err = assert_raises(Quonfig::Errors::DecryptionError) do
+      client_for(secret_config(positive('short-ascii')['ciphertext'])).get_or_raise(KEY)
+    end
+    assert_equal 'keyset_missing', err.code
+    assert_equal err.code, err.qf1_code
+  end
+
+  def test_decryption_error_code_is_nil_without_a_qf1_cause
+    err = Quonfig::Errors::DecryptionError.new('k', 'plain text cause')
+    assert_nil err.code
+    assert_nil err.qf1_code
   end
 
   # ---- telemetry ---------------------------------------------------------------

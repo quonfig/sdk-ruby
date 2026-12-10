@@ -10,7 +10,7 @@ class TestTypes < Minitest::Test
     assert_equal 'double', v.type
     assert_equal '9.95', v.value
     assert_nil v.confidential
-    assert_nil v.decrypt_with
+    assert_equal %i[type value confidential], Quonfig::Value.members
   end
 
   def test_criterion_fields_accept_nil

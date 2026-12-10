@@ -72,8 +72,8 @@ jobs:
           # (scripts/check-itd-refs.sh fails the Test job otherwise,
           # qfg-6vno.7). v2026.10.21.1 adds 00-boot-both-down-then-restore
           # (init-failure modes) and fixes 02's invented 'reconnecting' row.
-          # qfg-hcu43.4: pinned to tag v2026.12.09 (adds bench/ and corpus/golden-v1/; nothing existing changed).
-          ref: v2026.12.09
+          # qfg-8seuf.29.10: pinned to tag v2026.12.10 (SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors, pre-ready getter cases).
+          ref: v2026.12.10
 
       - name: Checkout api-delivery
         if: env.HAS_REPO_TOKEN == 'true'

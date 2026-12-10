@@ -29,8 +29,8 @@ jobs:
           # Pinned to a tag (not main) so a typo in shared YAML can't
           # break every SDK's CI at once. Bump to a newer tag when
           # adopting new test cases. See integration-test-data/RELEASING.md.
-          # qfg-hcu43.4: pinned to tag v2026.12.09 (adds bench/ and corpus/golden-v1/; nothing existing changed).
-          ref: v2026.12.09
+          # qfg-8seuf.29.10: pinned to tag v2026.12.10 (SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors, pre-ready getter cases).
+          ref: v2026.12.10
 
       # Every workflow's integration-test-data checkout (this one, release,
       # chaos, failover-chaos) must pin the same ref (qfg-6vno.7).

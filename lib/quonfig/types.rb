@@ -5,7 +5,7 @@
 # callers parsing JSON fixtures (camelCase) are responsible for the mapping.
 # All Structs use keyword_init so omitted fields default to nil.
 module Quonfig
-  Value = Struct.new(:type, :value, :confidential, :decrypt_with, keyword_init: true)
+  Value = Struct.new(:type, :value, :confidential, keyword_init: true)
 
   Criterion = Struct.new(:property_name, :operator, :value_to_match, keyword_init: true)
 

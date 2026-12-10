@@ -546,7 +546,7 @@ module Quonfig
       # context and an empty value was hashed instead (qfg-9dxb.8).
       @hash_property_missing = hash_property_missing
       # Telemetry-safe substitute for #unwrapped_value. Set by Resolver when
-      # the underlying Value was confidential / decryptWith, so callers
+      # the underlying Value was confidential or a secret, so callers
       # (the eval-summary aggregator) never see the plaintext. Mirrors
       # ReforgeHQ/sdk-ruby ConfigValueUnwrapper#reportable_value (the
       # `*****<5-md5>` hash form).

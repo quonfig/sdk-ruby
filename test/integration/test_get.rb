@@ -164,16 +164,6 @@ class TestGet < Minitest::Test
     end
   end
 
-  # a qf1 secret shadows a document with the same key in configs
-  def test_a_qf1_secret_shadows_a_document_with_the_same_key_in_configs
-    IntegrationTestHelpers.with_env({ 'QUONFIG_KEYSET' => qf1_test_keyset('QUONFIG_KEYSET/1'), 'QUONFIG_KEYSETX' => qf1_test_keyset('QUONFIG_KEYSET_TEST/1'), 'QUONFIG_KEYSET_TEST' => qf1_test_keyset('QUONFIG_KEYSET_TEST/1'), 'QUONFIG_KEYSET_TEST_PROD' => qf1_test_keyset('QUONFIG_KEYSET_TEST_PROD/new', 'QUONFIG_KEYSET_TEST_PROD/old') }) do
-      client = IntegrationTestHelpers.build_client
-      actual = client.get_string('qf1.secret.shadowed')
-      assert_equal 'hello', actual, 'client.get_string(qf1.secret.shadowed)'
-      IntegrationTestHelpers.acknowledge_expected_warnings
-    end
-  end
-
   # qf1 secret on a keyset the environment does not hold returns the default
   def test_qf1_secret_on_a_keyset_the_environment_does_not_hold_returns_the_default
     IntegrationTestHelpers.with_env({ 'QUONFIG_KEYSET' => qf1_test_keyset('QUONFIG_KEYSET/1'), 'QUONFIG_KEYSETX' => qf1_test_keyset('QUONFIG_KEYSET_TEST/1'), 'QUONFIG_KEYSET_TEST' => qf1_test_keyset('QUONFIG_KEYSET_TEST/1'), 'QUONFIG_KEYSET_TEST_PROD' => qf1_test_keyset('QUONFIG_KEYSET_TEST_PROD/new', 'QUONFIG_KEYSET_TEST_PROD/old') }) do
@@ -252,22 +242,6 @@ class TestGet < Minitest::Test
       assert_equal 'DEFAULT', actual, 'client.get_string(qf1.secret.low.order.ephemeral, default: DEFAULT)'
       IntegrationTestHelpers.acknowledge_expected_warnings
     end
-  end
-
-  # a value that still carries decryptWith returns the default
-  def test_a_value_that_still_carries_decryptwith_returns_the_default
-    client = IntegrationTestHelpers.build_client
-    actual = client.get_string('qf1.legacy.decrypt.with', default: 'DEFAULT')
-    assert_equal 'DEFAULT', actual, 'client.get_string(qf1.legacy.decrypt.with, default: DEFAULT)'
-    IntegrationTestHelpers.acknowledge_expected_warnings
-  end
-
-  # a value that still carries decryptWith with no default returns nil
-  def test_a_value_that_still_carries_decryptwith_with_no_default_returns_nil
-    client = IntegrationTestHelpers.build_client(on_no_default: :return_nil)
-    actual = client.get_string('qf1.legacy.decrypt.with')
-    assert_nil actual, 'client.get_string(qf1.legacy.decrypt.with)'
-    IntegrationTestHelpers.acknowledge_expected_warnings
   end
 
   # duration 200 ms

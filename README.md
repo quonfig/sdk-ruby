@@ -267,6 +267,10 @@ The private keys come from the environment variable named by the value's
 keyset, for example `QUONFIG_KEYSET` or `QUONFIG_KEYSET_PROD` (names match
 `^QUONFIG_KEYSET(_[A-Z0-9]+)*$`). It holds one or more `qf1-priv-...` entries
 separated by commas; spaces, tabs and newlines around an entry are ignored.
+A private key of a newer secret format (`qf2-priv-...`, `qf3-priv-...`, ...)
+is skipped with one warning naming the keyset, the entry's position and its
+version, so a keyset can hold a newer key beside its `qf1-priv-` keys. Any
+other entry that is not a `qf1-priv-` key makes the keyset invalid.
 The SDK finds the key by keyset name and fingerprint and never tries keys one
 after another, and it never reads any other variable for a secret.
 
@@ -278,8 +282,9 @@ after another, and it never reads any other variable for a secret.
   example `qf1 key_not_held`), the keyset and the fingerprints held and
   needed; it never contains key material, the keyset's value or the secret.
   An invalid keyset name is reported by its length, never quoted. Detect the
-  failure by class (`DecryptionError`) and `DecryptionError#qf1_code` (the
-  class name, or `nil` for a `decryptWith` value), not by parsing the text.
+  failure by class (`DecryptionError`) and `DecryptionError#code` (the
+  class name, for example `"key_not_held"`), not by parsing the text.
+  `DecryptionError#qf1_code` is an alias of `code`.
 - **Datadir mode** reads `secrets/` after the other directories, so a secret
   replaces a document with the same key in `configs/`. A file in `secrets/`
   that is not a secret document (not JSON, no key) is skipped with one
@@ -287,11 +292,6 @@ after another, and it never reads any other variable for a secret.
 - **Telemetry** reports secret evaluations with type `secret` and the value
   redacted (`*****` plus a short hash of the stored ciphertext), never the
   plaintext.
-- **The old format is not read.** A value that still carries `decryptWith`
-  (the old `ct--iv--tag` format keyed by a config; any non-empty value of
-  the field, whatever its type) fails with `DecryptionError` instead of being
-  returned, and no key config is read. Move it to `secrets/` with the
-  CLI. `Quonfig::Encryption` is deprecated and unused by the SDK.
 - **Platform.** X25519 needs Ruby 3.1+ with the openssl gem 3.0+ on OpenSSL
   1.1.1 or later; this gem requires Ruby 3.2. On a build without X25519
   (LibreSSL, an old openssl gem) the SDK still loads and serves every other
