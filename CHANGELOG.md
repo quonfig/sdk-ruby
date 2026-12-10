@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 2.3.1 - 2026-12-10
+
+Performance release. Flag and config reads are faster and allocate far fewer objects. No behaviour or API change: every getter returns the same values, and telemetry sends the same payloads.
+
+Measured on the integration-test-data bench scenarios (Ruby 3.3, no YJIT, per-call context), before -> after:
+
+| Read | Objects per read, telemetry off | Objects per read, telemetry default | Time per read (rough) |
+| --- | --- | --- | --- |
+| Static flag | 51 -> 5 | 65 -> 7 | ~7.6 us -> ~4.3 us (telemetry off) |
+| Targeted flag, catch-all | 161 -> 19 | 193 -> 24 | ~35.2 us -> ~23.5 us (telemetry default) |
+| Weighted rollout | 200 -> 32 | | ~35.0 us -> ~23.8 us (telemetry off) |
+| Log level, four-rule catch-all | 117 -> 19 | 157 -> 22 | ~28.2 us -> ~16.9 us (telemetry default) |
+
+Object counts are exact. Times were measured on a shared, busy machine, so treat them as roughly 30-45% lower rather than precise figures.
 
 - **CI: weekly benchmark workflow (qfg-hcu43.8).** `.github/workflows/bench.yaml` runs `bench/run.rb` against integration-test-data `bench/` (same pinned tag as every other workflow) on Ruby 3.4 every Monday at 11:00 UTC and on workflow_dispatch, uploads the JSON lines as an artifact (kept 90 days), writes a table to the run summary and posts the headline numbers to Slack. It records numbers only: it is not a PR check and gates nothing.
 - **Tests: golden evaluation corpus replay (qfg-hcu43.4).** `test/golden/test_golden_corpus.rb` replays integration-test-data `corpus/golden-v1` (20,000 cases, 160,000 reads) through the public client with telemetry at default settings and asserts the SHA-256 of this SDK's canonical output stream equals a pin produced on unmodified 2.3.0 code. It is the safety net for the read-path performance work: a change that alters any output fails it. Differences from the corpus's reference outputs (sdk-go's answers) are written to a report and never fail the test; they are tracked on bead qfg-gqdob. `QUONFIG_GOLDEN_DUMP=path` writes the full output stream, `QUONFIG_GOLDEN_REPORT=path` sets where the report goes. No library code changed.
