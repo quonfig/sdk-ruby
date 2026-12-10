@@ -63,8 +63,6 @@ module Quonfig
     # and sdk-go resolver.Resolve:
     # - a value of a secret (type "secret", from secrets/) → qf1 decrypt
     # - "provided" + ENV_VAR  → read ENV[lookup], coerce to config's valueType
-    # - a value carrying decryptWith → DecryptionError (the old format is no
-    #   longer read; spec 13.3 R1)
     # - everything else passes through unchanged
     def resolve_value(value, config, context = nil, &on_weighted_index)
       resolve_value_on_path(value, config, context, [], &on_weighted_index)
@@ -112,7 +110,7 @@ module Quonfig
     end
 
     # resolve_value plus +key_path+ (kept for the call shape; nothing
-    # recurses across configs since decryptWith is gone). +hash_missing+, when given,
+    # recurses across configs). +hash_missing+, when given,
     # gets an entry for each weighted rollout whose hash property was missing
     # from the context (qfg-9dxb.8). +selected_variants+, when given, gets the
     # stored (pre-resolution) Value of each weighted variant picked, so get()
@@ -120,8 +118,6 @@ module Quonfig
     def resolve_value_on_path(value, config, context, key_path, hash_missing = nil, selected_variants = nil,
                               &on_weighted_index)
       return nil if value.nil?
-
-      reject_decrypt_with!(value, config)
 
       # A secret's value is decrypted whatever else it carries: the directory
       # (type "secret"), not the value, marks it as encrypted (spec 10.2).
@@ -139,36 +135,18 @@ module Quonfig
       value
     end
 
-    # Spec 13.3 R1: a value carrying decryptWith (anything but absent, nil or
-    # "": a string, number, boolean, array or hash) is never returned and
-    # never triggers a key-config read. Checked before every other branch.
-    def reject_decrypt_with!(value, config)
-      return unless value.is_a?(Hash)
-
-      decrypt_with = vget(value, :decryptWith, 'decryptWith', :decrypt_with, 'decrypt_with')
-      return if decrypt_with.nil? || decrypt_with == ''
-
-      raise Quonfig::Errors::DecryptionError.new(
-        config_key(config),
-        'value carries decryptWith (the old secrets format), which this SDK no longer reads; ' \
-        'move it to secrets/ as a qf1 secret'
-      )
-    end
-
-    # If +value+ is confidential or has a decryptWith key, return the
-    # `*****<5-hex>` redacted string the eval-summary telemetry aggregator
-    # should ship in place of the resolved plaintext. The hash is computed
-    # over the raw `value[:value]` (ciphertext when decryptWith is set,
-    # plaintext-as-stored when only `confidential: true`) — matches
+    # If +value+ is confidential, return the `*****<5-hex>` redacted string
+    # the eval-summary telemetry aggregator should ship in place of the
+    # resolved plaintext. The hash is computed over the raw `value[:value]`
+    # (the stored ciphertext for a secret, the plaintext-as-stored for a
+    # `confidential: true` value) — matches
     # ReforgeHQ/sdk-ruby ConfigValueUnwrapper#reportable_wrapped_value
     # (CONFIDENTIAL_PREFIX + first 5 chars of MD5).
     # +force+ redacts whatever the value's flags say (a secret).
     def redacted_reportable_value(value, force: false)
       return nil if value.nil?
 
-      confidential = vget(value, :confidential, 'confidential')
-      decrypt_with = vget(value, :decryptWith, 'decryptWith', :decrypt_with, 'decrypt_with')
-      return nil unless force || confidential || (decrypt_with && !decrypt_with.to_s.empty?)
+      return nil unless force || vget(value, :confidential, 'confidential')
 
       raw = vget(value, :value, 'value')
       return nil if raw.nil?

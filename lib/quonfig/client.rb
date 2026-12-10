@@ -1392,7 +1392,7 @@ module Quonfig
         config_type: config_type,
         conditional_value_index: result.rule_index,
         weighted_value_index: result.weighted_value_index,
-        # Confidential / decryptWith values ship as the `*****<hash>` redacted
+        # Confidential values and secrets ship as the `*****<hash>` redacted
         # form, never the plaintext (qfg-2agi.15).
         selected_value: result.reportable_value.nil? ? result.unwrapped_value : result.reportable_value,
         reason: result.wire_reason

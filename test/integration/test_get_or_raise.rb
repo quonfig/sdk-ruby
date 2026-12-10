@@ -165,6 +165,181 @@ class TestGetOrRaise < Minitest::Test
     servers&.each(&:shutdown)
   end
 
+  # pre-ready STRING details report PROVIDER_NOT_READY
+  def test_pre_ready_string_details_report_provider_not_ready
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    details = client.get_string_details('any-key')
+    assert_equal 'ERROR', details.reason
+    assert_equal 'PROVIDER_NOT_READY', details.error_code
+    assert_nil details.value
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready INT details report PROVIDER_NOT_READY
+  def test_pre_ready_int_details_report_provider_not_ready
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    details = client.get_int_details('any-key')
+    assert_equal 'ERROR', details.reason
+    assert_equal 'PROVIDER_NOT_READY', details.error_code
+    assert_nil details.value
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready DOUBLE details report PROVIDER_NOT_READY
+  def test_pre_ready_double_details_report_provider_not_ready
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    details = client.get_float_details('any-key')
+    assert_equal 'ERROR', details.reason
+    assert_equal 'PROVIDER_NOT_READY', details.error_code
+    assert_nil details.value
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready BOOLEAN details report PROVIDER_NOT_READY
+  def test_pre_ready_boolean_details_report_provider_not_ready
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    details = client.get_bool_details('any-key')
+    assert_equal 'ERROR', details.reason
+    assert_equal 'PROVIDER_NOT_READY', details.error_code
+    assert_nil details.value
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready STRING_LIST details report PROVIDER_NOT_READY
+  def test_pre_ready_string_list_details_report_provider_not_ready
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    details = client.get_string_list_details('any-key')
+    assert_equal 'ERROR', details.reason
+    assert_equal 'PROVIDER_NOT_READY', details.error_code
+    assert_nil details.value
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready JSON details report PROVIDER_NOT_READY
+  def test_pre_ready_json_details_report_provider_not_ready
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    details = client.get_json_details('any-key')
+    assert_equal 'ERROR', details.reason
+    assert_equal 'PROVIDER_NOT_READY', details.error_code
+    assert_nil details.value
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready enabled returns false
+  def test_pre_ready_enabled_returns_false
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    actual = client.enabled?('any-flag')
+    assert_equal false, actual, 'client.enabled?(any-flag)'
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready INT get_or_raise raises missing_default
+  def test_pre_ready_int_get_or_raise_raises_missing_default
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    assert_raises(Quonfig::Errors::MissingDefaultError) { client.get_int('any-key') }
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready DOUBLE get_or_raise raises missing_default
+  def test_pre_ready_double_get_or_raise_raises_missing_default
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    assert_raises(Quonfig::Errors::MissingDefaultError) { client.get_float('any-key') }
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready BOOLEAN get_or_raise raises missing_default
+  def test_pre_ready_boolean_get_or_raise_raises_missing_default
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    assert_raises(Quonfig::Errors::MissingDefaultError) { client.get_bool('any-key') }
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready STRING_LIST get_or_raise raises missing_default
+  def test_pre_ready_string_list_get_or_raise_raises_missing_default
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    assert_raises(Quonfig::Errors::MissingDefaultError) { client.get_string_list('any-key') }
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready DURATION get_or_raise raises missing_default
+  def test_pre_ready_duration_get_or_raise_raises_missing_default
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    assert_raises(Quonfig::Errors::MissingDefaultError) { client.get_duration('any-key') }
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
+  # pre-ready JSON get_or_raise raises missing_default
+  def test_pre_ready_json_get_or_raise_raises_missing_default
+    client, err, _elapsed_ms, servers = init_failure_client(:continue, ['http://127.0.0.1:1', 'http://127.0.0.1:2'], [], nil, 500)
+    assert_nil err, 'on_init_failure continue: Client.new must return'
+    refute_nil client
+    assert_raises(Quonfig::Errors::MissingDefaultError) { client.get_json('any-key') }
+    $logs = nil
+  ensure
+    client&.stop
+    servers&.each(&:shutdown)
+  end
+
   # init with on_init_failure fail raises at once when every delivery leg answers 404
   def test_init_with_on_init_failure_fail_raises_at_once_when_every_delivery_leg_answers_404
     client, err, elapsed_ms, servers = init_failure_client(:fail, [], [404, 404], nil, 8000)
@@ -448,13 +623,6 @@ class TestGetOrRaise < Minitest::Test
       refute_includes error.message, 'qf1-priv-'
       IntegrationTestHelpers.acknowledge_expected_warnings
     end
-  end
-
-  # raises unable_to_decrypt for a value that still carries decryptWith
-  def test_raises_unable_to_decrypt_for_a_value_that_still_carries_decryptwith
-    client = IntegrationTestHelpers.build_client(on_no_default: :raise)
-    assert_raises(Quonfig::Errors::DecryptionError) { client.get_string('qf1.legacy.decrypt.with') }
-    IntegrationTestHelpers.acknowledge_expected_warnings
   end
 
   # raises an error if an env-var-provided duration 30s cannot be coerced

@@ -2,6 +2,7 @@
 
 require 'test_helper'
 require 'json'
+require 'minitest/mock'
 require 'openssl'
 
 # qf1 reader known-answer tests (qfg-8seuf.11), driven by the spec's vectors
@@ -23,6 +24,17 @@ class TestQf1 < Minitest::Test
 
   def vectors
     self.class.vectors
+  end
+
+  def setup
+    super
+    Qf1.clear_keyset_cache!
+  end
+
+  # Runs the block with Qf1's warnings captured instead of logged (a vector
+  # that holds a future-version entry warns); returns the block's value.
+  def quietly(warns = [], &block)
+    Qf1::LOG.stub(:warn, ->(msg = nil, &_) { warns << msg.to_s }, &block)
   end
 
   def hex(str)
@@ -151,7 +163,7 @@ class TestQf1 < Minitest::Test
   def test_decrypt_only_cases_decrypt
     refute_empty vectors['decryptOnly']
     vectors['decryptOnly'].each do |d|
-      plaintext = Qf1.decrypt(d['ciphertext'], d['env'])
+      plaintext = quietly { Qf1.decrypt(d['ciphertext'], d['env']) }
       assert_equal d['plaintext'], plaintext, d['name']
       assert_equal d['plaintextHex'], to_hex(plaintext.b), d['name']
     end
@@ -161,9 +173,9 @@ class TestQf1 < Minitest::Test
 
   def test_every_negative_case_fails_with_its_class
     negatives = vectors['negative']
-    assert_equal 58, negatives.size
+    assert_equal 66, negatives.size
     negatives.each do |n|
-      err = assert_raises(Qf1::Error, n['name']) { Qf1.decrypt(n['ciphertext'], n['env']) }
+      err = assert_raises(Qf1::Error, n['name']) { quietly { Qf1.decrypt(n['ciphertext'], n['env']) } }
       assert_equal n['expectedError'], err.code, "#{n['name']}: #{err.message}"
       assert err.message.start_with?("qf1 #{n['expectedError']}: "), "#{n['name']}: #{err.message}"
     end
@@ -174,9 +186,9 @@ class TestQf1 < Minitest::Test
   # explicit.
   def test_must_reject_cases_never_decrypt
     must = vectors['negative'].select { |n| n['mustReject'] }
-    assert_equal 34, must.size
+    assert_equal 41, must.size
     must.each do |n|
-      assert_raises(Qf1::Error, n['name']) { Qf1.decrypt(n['ciphertext'], n['env']) }
+      assert_raises(Qf1::Error, n['name']) { quietly { Qf1.decrypt(n['ciphertext'], n['env']) } }
     end
   end
 
@@ -197,16 +209,50 @@ class TestQf1 < Minitest::Test
 
   def test_env_value_cases
     cases = vectors['keyEntryCases'].select { |k| k['kind'] == 'envValue' }
-    assert_equal 11, cases.size
+    assert_equal 20, cases.size
     cases.each do |k|
       if k['expectedFingerprints']
-        held = Qf1.parse_keyset_env(k['keyset'], k['input'])
+        held = quietly { Qf1.parse_keyset_env(k['keyset'], k['input']) }
         assert_equal k['expectedFingerprints'].sort, held.keys.sort, k['name']
       else
         err = assert_raises(Qf1::Error, k['name']) { Qf1.parse_keyset_env(k['keyset'], k['input']) }
         assert_equal k['expectedError'], err.code, k['name']
       end
     end
+  end
+
+  # ---- spec 6.2 step 4: future-version private entries (qfg-0wbpl.6) --------
+
+  def test_future_entries_are_skipped_with_one_warning_naming_position_and_version
+    qf1 = vectors['keysets'].find { |ks| ks['name'] == 'QUONFIG_KEYSET_TEST' }['envValue']
+    qf2 = "qf2-priv-#{'A' * 86}"
+    qf10 = "qf10-priv-#{'B' * 86}"
+    warns = []
+    held = quietly(warns) { Qf1.parse_keyset_env('QUONFIG_KEYSET_TEST', "#{qf2}, #{qf1},#{qf10}") }
+    assert_equal ['b3f48931'], held.keys
+    assert_equal 1, warns.size
+    assert_includes warns[0], 'QUONFIG_KEYSET_TEST'
+    assert_includes warns[0], 'entry 1 (qf2), entry 3 (qf10)'
+    refute_includes warns[0], 'A' * 8
+    refute_includes warns[0], 'B' * 8
+    refute_includes warns[0], qf1
+  end
+
+  def test_only_future_entries_hold_no_keys_and_a_qf1_value_is_key_not_held
+    n = vectors['negative'].find { |x| x['name'] == 'keyset-only-future-entries' }
+    assert_equal 'key_not_held', n['expectedError']
+    warns = []
+    err = assert_raises(Qf1::Error) { quietly(warns) { Qf1.decrypt(n['ciphertext'], n['env']) } }
+    assert_equal 'key_not_held', err.code
+    assert_equal [], err.held
+    assert_equal 1, warns.size
+  end
+
+  def test_a_qf1_only_keyset_does_not_warn
+    qf1 = vectors['keysets'].find { |ks| ks['name'] == 'QUONFIG_KEYSET_TEST' }['envValue']
+    warns = []
+    quietly(warns) { Qf1.parse_keyset_env('QUONFIG_KEYSET_TEST', qf1) }
+    assert_empty warns
   end
 
   # ---- spec rules the vectors pin only indirectly ----------------------------

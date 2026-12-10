@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+Major release (3.0.0): the old `decryptWith` secrets format is gone completely, so qf1 values in `secrets/` are the only secrets format. Approved as a major by Jeff (qfg-8seuf.29, 2026-12-03).
+
+### BREAKING
+
+- **Removed: `Quonfig::Encryption` (qfg-8seuf.29.10).** The class for the old `ct--iv--tag` format (`Encryption.generate_new_hex_key`, `#encrypt`, `#decrypt`), deprecated in 2.3.0 and unused by the SDK since then, is deleted. Code that still references it raises `NameError`.
+- **Removed: `Quonfig::Value#decrypt_with` (qfg-8seuf.29.10).** The `Value` struct's members are now `type`, `value` and `confidential`; `Value.new(decrypt_with: ...)` raises `ArgumentError`.
+- **Changed: a value that still carries `decryptWith` is no longer rejected (qfg-8seuf.29.10).** In 2.3.x such a value failed with `DecryptionError`. The SDK now neither reads nor checks the field: it is an unknown field, ignored like any other, and the value is returned as stored (a secret in `secrets/` still decrypts from its qf1 value). No key config is read. Telemetry redacts a value only when it is `confidential` or a secret; `decryptWith` alone no longer redacts. The 2026-11-30 production scan found no customer workspace holding `decryptWith` values, and `qfg verify` rejects new ones.
+
+### Added
+
+- **`DecryptionError#code` (qfg-8seuf.29.6).** The reader's error class name (for example `"key_not_held"`), or `nil` when there is none. It is not tied to the qf1 format, so a later secrets format can report its classes without a new accessor. `DecryptionError#qf1_code` stays as an alias and returns the same value.
+- **A keyset env var may hold private keys of a newer secret format (qfg-0wbpl.6, spec qf1 6.2 step 4).** An entry matching `qfN-priv-<base64url>` with N of 2 or more (`qf2-priv-...`, `qf10-priv-...`) is skipped with one warning naming the keyset, the entry's position and its version prefix, never its body; the `qf1-priv-` entries beside it keep working. A keyset holding only such entries holds no qf1 keys, so a qf1 value on it fails with `qf1 key_not_held`. Every other entry that is not a qf1 private key (`qf0-`, `qf01-`, upper case, a public key, a bad character, an empty body) still makes the keyset `keyset_invalid`. 3.0.0 is the first sdk-ruby release that is safe to run with a qf2 key in its keyset env var.
+
+### Upgrading from 2.x
+
+- Replace any use of `Quonfig::Encryption` with qf1 secrets managed by the `qfg` CLI (`qfg secret ...`); the SDK only decrypts.
+- Drop `decrypt_with:` from any `Quonfig::Value.new` call.
+- Code that reads `DecryptionError#qf1_code` keeps working; new code should read `#code`.
+- Code that relied on a leftover `decryptWith` value failing with `DecryptionError` must move that value to `secrets/` (the 2026-11-30 production scan found none).
+
+### Other
+
+- Integration tests regenerated from integration-test-data tag `v2026.12.10` (decryptWith cases dropped, qf1 future-entry vectors, pre-ready getter cases); every workflow's ITD pin moved to `v2026.12.10`.
+
 ## 2.3.1 - 2026-12-10
 
 Performance release. Flag and config reads are faster and allocate far fewer objects. No behaviour or API change: every getter returns the same values, and telemetry sends the same payloads.
