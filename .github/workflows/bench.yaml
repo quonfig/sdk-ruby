@@ -1,0 +1,146 @@
+name: Bench
+
+# Weekly run of the canonical SDK benchmark (integration-test-data bench/,
+# runner bench/run.rb; plan project/plans/sdk-eval-performance.md section 4,
+# bead qfg-hcu43.8). It records numbers and never gates anything: it has no
+# pull_request, push or workflow_call trigger and must never be added to the
+# main-ssdlc required checks. The per-PR guard is test/test_allocation_guard.rb.
+#
+# Allocation counts (allocs_per_op) are exact. ns/op on a shared GitHub runner
+# is for trend only.
+#
+# Runs Monday 11:00 UTC, after this repo's weekly full chaos run (09:00 UTC),
+# and on workflow_dispatch. Posts a short summary to Slack through the org
+# secret SLACK_CI_WEBHOOK, the same way chaos.yaml does.
+
+on:
+  schedule:
+    - cron: "0 11 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    name: Bench (Ruby 3.4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The `secrets` context cannot be referenced in step `if:` conditions, so
+    # surface the webhook's presence as a job-level env var (as chaos.yaml
+    # does for QUONFIG_REPO_TOKEN).
+    env:
+      HAS_SLACK_WEBHOOK: ${{ secrets.SLACK_CI_WEBHOOK != '' }}
+      RESULTS: ${{ github.workspace }}/bench-results/sdk-ruby-bench.jsonl
+    steps:
+      - name: Checkout sdk-ruby
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: sdk-ruby
+
+      - name: Checkout integration-test-data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: quonfig/integration-test-data
+          path: integration-test-data
+          # Kept equal to every other workflow's pin; scripts/check-itd-refs.sh
+          # reads this file too and fails the Test job if it drifts.
+          ref: v2026.12.09
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199  # v1.338.0
+        with:
+          ruby-version: '3.4'
+          bundler-cache: true
+          working-directory: sdk-ruby
+
+      - name: Run bench
+        working-directory: sdk-ruby
+        run: |
+          mkdir -p "$(dirname "$RESULTS")"
+          bundle exec ruby -Ilib bench/run.rb --out "$RESULTS"
+          echo "bench lines: $(wc -l < "$RESULTS")"
+
+      - name: Write step summary
+        if: always()
+        run: |
+          if [ ! -s "$RESULTS" ]; then
+            echo "No bench results were written." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "## sdk-ruby bench"
+            echo
+            jq -rs '.[0] | "SDK \(.sdk_version), \(.runtime), \(.cpu), scenarios v\(.scenarios_version)"' "$RESULTS"
+            echo
+            echo "Allocation counts are exact. Runner timings are for trend only."
+            echo
+            echo "| scenario | case | telemetry | context | ns/op | allocs/op |"
+            echo "|---|---|---|---|---:|---:|"
+            jq -r '"| \(.scenario) | \(.case) | \(.telemetry) | \(.context_mode) | \(.ns_per_op) | \(.allocs_per_op) |"' "$RESULTS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload bench results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sdk-ruby-bench-${{ github.run_id }}
+          path: bench-results/sdk-ruby-bench.jsonl
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Post result to Slack
+        # Every run of this workflow is scheduled or hand-dispatched, so every
+        # result posts to #incoming-webhook, success or failure.
+        if: always()
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_CI_WEBHOOK }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$HAS_SLACK_WEBHOOK" != "true" ]; then
+            echo "::error::SLACK_CI_WEBHOOK is not available to this run"
+            exit 1
+          fi
+          case "$STATUS" in
+            success) icon=":white_check_mark:" ;;
+            cancelled) icon=":heavy_minus_sign:" ;;
+            *) icon=":rotating_light:" ;;
+          esac
+          short_sha="${GITHUB_SHA:0:7}"
+          version="unknown"
+          runtime=""
+          if [ -s "$RESULTS" ]; then
+            version="$(jq -rs '.[0].sdk_version' "$RESULTS")"
+            version="${version%%+*}"
+            runtime=", $(jq -rs '.[0].runtime' "$RESULTS")"
+          fi
+          headline() {
+            # $1 scenario, $2 case: telemetry default, per_call and reused.
+            local out
+            out="$(jq -rs --arg s "$1" --arg c "$2" '
+              [ .[] | select(.scenario == $s and .case == $c and .telemetry == "default") ]
+              | sort_by(.context_mode)
+              | map("\(.context_mode) \(.allocs_per_op) allocs/op, \(.ns_per_op) ns/op")
+              | join("; ")' "$RESULTS" 2>/dev/null || true)"
+            echo "${out:-no result}"
+          }
+          text="${icon} *${GITHUB_REPOSITORY}* weekly bench (${GITHUB_EVENT_NAME}): *${STATUS}* <${RUN_URL}|view run>
+          sdk-ruby ${version} @ ${short_sha}${runtime}"
+          if [ -s "$RESULTS" ]; then
+            text="${text}
+          log-level d, telemetry default: $(headline log-level d)
+          flag-targeted default, telemetry default: $(headline flag-targeted default)"
+          fi
+          text="${text}
+          Allocation counts are exact; runner timings are for trend only."
+          # The run: block is indented; strip that indent from each line.
+          text="$(printf '%s\n' "$text" | sed 's/^[[:space:]]*//')"
+          jq -n --arg text "$text" '{text: $text}' |
+            curl -sSf -X POST -H 'Content-type: application/json' --data @- "$SLACK_WEBHOOK"
+          echo
+          echo "Slack post accepted"
