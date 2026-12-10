@@ -44,6 +44,19 @@ class TestMurmur3 < Minitest::Test
     end
   end
 
+  # mul32 splits the multiply so it never allocates a Bignum; it must equal
+  # the plain 32-bit product.
+  def test_mul32_equals_masked_product
+    rng = Random.new(42)
+    constants = [0xcc9e2d51, 0x1b873593, 0x85ebca6b, 0xc2b2ae35, 0, 1, 0xffffffff]
+    values = [0, 1, 0xffff, 0x10000, 0xffffffff] + Array.new(2_000) { rng.rand(2**32) }
+    values.each do |a|
+      constants.each do |c|
+        assert_equal((a * c) & Murmur3::MASK32, Murmur3.mul32(a, c), "mul32(#{a}, #{c})")
+      end
+    end
+  end
+
   def test_does_not_mutate_or_reencode_input
     input = +'日本語'
     Murmur3.murmur3_32(input)

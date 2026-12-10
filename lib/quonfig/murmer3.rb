@@ -6,6 +6,13 @@ class Murmur3
 
   MASK32 = 0xffffffff
 
+  # (a * c) & MASK32 for 32-bit +a+ and +c+, computed in two 16-bit halves
+  # of +c+ so no intermediate leaves Fixnum range (a full 32x32 product is
+  # a Bignum allocation on every multiply).
+  def self.mul32(a, c)
+    ((a * (c & 0xffff)) + (((a * (c >> 16)) & 0xffff) << 16)) & MASK32
+  end
+
   def self.murmur3_32_rotl(x, r)
     ((x << r) | (x >> (32 - r))) & MASK32
   end
@@ -13,16 +20,16 @@ class Murmur3
   def self.murmur3_32_fmix(h)
     h &= MASK32
     h ^= h >> 16
-    h = (h * 0x85ebca6b) & MASK32
+    h = mul32(h, 0x85ebca6b)
     h ^= h >> 13
-    h = (h * 0xc2b2ae35) & MASK32
+    h = mul32(h, 0xc2b2ae35)
     h ^ (h >> 16)
   end
 
   def self.murmur3_32__mmix(k1)
-    k1 = (k1 * 0xcc9e2d51) & MASK32
+    k1 = mul32(k1, 0xcc9e2d51)
     k1 = murmur3_32_rotl(k1, 15)
-    (k1 * 0x1b873593) & MASK32
+    mul32(k1, 0x1b873593)
   end
 
   # Hashes the string's BYTES (UTF-8 for any normal Ruby string), like every

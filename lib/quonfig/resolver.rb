@@ -24,6 +24,10 @@ module Quonfig
     # built against the predecessor wire format keep working.
     CONFIDENTIAL_PREFIX = '*****'
 
+    NO_KEY = Object.new.freeze
+    EMPTY_KEY_PATH = [].freeze
+    private_constant :NO_KEY, :EMPTY_KEY_PATH
+
     attr_reader :store, :evaluator
     attr_accessor :project_env_id
 
@@ -81,10 +85,19 @@ module Quonfig
       eval_result = @evaluator.evaluate_config(config, context, resolver: self)
       return nil if eval_result.nil?
 
+      secret = secret_config?(config)
+      if secret || vget(eval_result.value, :type, 'type') != 'weighted_values'
+        # No weighted rollout on this path, so no variant index, no missing
+        # hash property and no selected variant to track.
+        resolved_value = resolve_value_on_path(eval_result.value, config, context, EMPTY_KEY_PATH)
+        return EvalResult.matched(resolved_value, eval_result.rule_index, config,
+                                  redacted_reportable_value(eval_result.value, force: secret))
+      end
+
       weighted_index = nil
       hash_missing = []
       selected_variants = []
-      resolved_value = resolve_value_on_path(eval_result.value, config, context, [], hash_missing,
+      resolved_value = resolve_value_on_path(eval_result.value, config, context, EMPTY_KEY_PATH, hash_missing,
                                              selected_variants) do |idx|
         weighted_index = idx
       end
@@ -92,17 +105,10 @@ module Quonfig
       # weighted_values wrapper (which is never flagged), so a confidential
       # variant never reaches telemetry in plaintext (qfg-goi1.2.39). A
       # secret is always redacted, flagged confidential or not.
-      secret = secret_config?(config)
       reportable = redacted_reportable_value(eval_result.value, force: secret) ||
                    redacted_reportable_value(selected_variants.last, force: secret)
-      EvalResult.new(
-        value: resolved_value,
-        rule_index: eval_result.rule_index,
-        config: config,
-        weighted_value_index: weighted_index,
-        reportable_value: reportable,
-        hash_property_missing: !hash_missing.empty?
-      )
+      EvalResult.matched(resolved_value, eval_result.rule_index, config, reportable, weighted_index,
+                         !hash_missing.empty?)
     end
 
     # resolve_value plus +key_path+ (kept for the call shape; nothing
@@ -170,12 +176,18 @@ module Quonfig
       "#{CONFIDENTIAL_PREFIX}#{Digest::MD5.hexdigest(raw.to_s)[0, 5]}"
     end
 
-    def vget(hash, *keys)
-      return nil if hash.nil?
+    # The value under the first of +k1+..+k4+ present in +hash+ (nil if none,
+    # or if +hash+ is not a Hash). Fixed arity so a lookup allocates nothing.
+    def vget(hash, k1, k2 = NO_KEY, k3 = NO_KEY, k4 = NO_KEY)
+      return nil unless hash.is_a?(Hash)
+      return hash[k1] if hash.key?(k1)
+      return nil if k2.equal?(NO_KEY)
+      return hash[k2] if hash.key?(k2)
+      return nil if k3.equal?(NO_KEY)
+      return hash[k3] if hash.key?(k3)
+      return nil if k4.equal?(NO_KEY)
+      return hash[k4] if hash.key?(k4)
 
-      keys.each do |k|
-        return hash[k] if hash.is_a?(Hash) && hash.key?(k)
-      end
       nil
     end
 
