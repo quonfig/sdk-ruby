@@ -23,6 +23,8 @@ module Quonfig
   #
   # @api private
   module Qf1
+    LOG = Quonfig::InternalLogger.new(self)
+
     # A reader failure. +code+ is the spec 9.1 class name.
     class Error < StandardError
       attr_reader :code, :keyset, :fingerprint, :held, :entry
@@ -66,6 +68,13 @@ module Quonfig
     TAG_LENGTH = 16
     MIN_PAYLOAD = 48
     PRIVATE_KEY_PREFIX = 'qf1-priv-'
+    # Spec 6.2 step 4 (qfg-0wbpl): a private entry of a FUTURE qf version
+    # (qf2 .. qf9, qf10, ...). It is skipped with a warning, not parsed and
+    # not counted, so a keyset can hold a qf2 key beside its qf1 keys before
+    # this SDK reads qf2. Anything else that is not a qf1 private key (qf0,
+    # qf01, upper case, a public entry, a bad character, an empty body) is
+    # still keyset_invalid. Group 1 is the version prefix (`qf2`).
+    FUTURE_PRIVATE_ENTRY_RE = /\A(qf(?:[2-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+\z/n
     ENTRY_BODY_LENGTH = 43
 
     # Full-string matches (\A...\z): Ruby's ^ and $ are line anchors.
@@ -221,7 +230,14 @@ module Quonfig
       raise Error.new('keyset_missing', "#{shown_keyset(name)} is set but holds no keys", keyset: name) if pieces.empty?
 
       held = {}
+      skipped = []
       pieces.each_with_index do |piece, index|
+        future = FUTURE_PRIVATE_ENTRY_RE.match(piece)
+        if future
+          skipped << "entry #{index + 1} (#{future[1]})"
+          next
+        end
+
         private_key =
           begin
             parse_private_key_entry(piece)
@@ -243,7 +259,19 @@ module Quonfig
         end
         held[fp] = HeldKey.new(public_key, private_pkey(private_key))
       end
+      warn_skipped_entries(name, skipped) unless skipped.empty?
       held.freeze
+    end
+
+    # One warning per parse that skipped future-version entries. Names the
+    # keyset, the 1-based positions and the version prefixes only, never an
+    # entry's body. A keyset is parsed again only when its env value changes,
+    # so this is not repeated on every read.
+    def warn_skipped_entries(name, skipped)
+      one = skipped.size == 1
+      LOG.warn "quonfig: #{shown_keyset(name)} #{skipped.join(', ')} " \
+               "#{one ? 'is a private key' : 'are private keys'} of a newer secret format than this " \
+               "version of the SDK reads; #{one ? 'it is' : 'they are'} ignored"
     end
 
     # Spec 6.1: `qf1-priv-` + exactly 43 canonical base64url characters (32
