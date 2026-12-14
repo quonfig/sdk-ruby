@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.0.0 - 2026-12-14
+
 Major release (3.0.0): the old `decryptWith` secrets format is gone completely, so qf1 values in `secrets/` are the only secrets format. Approved as a major by Jeff (qfg-8seuf.29, 2026-12-03).
 
 ### BREAKING
