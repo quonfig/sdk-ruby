@@ -57,6 +57,22 @@ class ChaosProbe
     @lock.synchronize { @init_state }
   end
 
+  # The init call returned this client: bind it and flip initState() to
+  # 'returned' in one step, so no tick ever sees a client while 'pending'
+  # (Client.new returns only after init decides; Timeline rule 5).
+  def attach_returned(c)
+    @lock.synchronize do
+      @client = c
+      @init_state = 'returned'
+    end
+  end
+
+  # [client object held?, initState()] read together, for the per-tick
+  # not_applicable decision (Timeline rule 5).
+  def client_and_init_state
+    @lock.synchronize { [!@client.nil?, @init_state] }
+  end
+
   # Called from the on_update callback the runner registers once the init call
   # has returned: one per ready/update event the SDK fires.
   def note_ready_event
@@ -74,16 +90,27 @@ class ChaosProbe
     c ? c.connection_state.to_s : 'initializing'
   end
 
-  def ready?
+  # The SDK's ready?, or nil when there is no client object to ask: the
+  # evaluator fails the leaf rather than answer "not ready" for the SDK.
+  def sdk_ready
     c = client
-    c ? c.ready? == true : false
+    return nil if c.nil?
+
+    c.ready? == true
   end
 
-  # The SDK's public string getter with the caller's default. With no client
-  # the caller gets its default, as any getter would before init returns.
+  # True when the runner holds a client object.
+  def client?
+    !client.nil?
+  end
+
+  # The SDK's public string getter with the caller's default. There is no
+  # answer without a client object: callers check client? first, and the
+  # evaluator fails the leaf (Timeline rule 5). Never the caller's default on
+  # the SDK's behalf.
   def get_string(key, default)
     c = client
-    return default if c.nil?
+    raise ArgumentError, 'get_string with no client object (check client? first)' if c.nil?
 
     c.get_string(key, default: default)
   end
