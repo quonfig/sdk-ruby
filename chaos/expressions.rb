@@ -20,6 +20,10 @@ module Quonfig
         'server-side metric; api-delivery exports via OTLP only, no scrape endpoint ' \
         'in the rig; covered by staging drill qfg-47c2.19 and the QuonfigSubscriberLagHigh alert'
 
+      # Why a client.<getter> leaf fails when the runner holds no client object
+      # (ITD chaos/README.md Timeline rule 5).
+      NO_CLIENT_REASON = 'no client object yet (init call has not returned)'
+
       Result = Struct.new(:status, :reason, :skipped) do
         def pass?
           status == :pass
@@ -129,7 +133,9 @@ module Quonfig
         end
         if (m = RE_READY.match(expr))
           want = m[1] == 'true'
-          got = probe.ready?
+          got = probe.sdk_ready
+          return [false, "ready(): #{NO_CLIENT_REASON}"] if got.nil?
+
           return [got == want, "ready=#{got} want #{want}"]
         end
         if (m = RE_READY_EVENTS.match(expr))
@@ -137,6 +143,10 @@ module Quonfig
           return [compare(m[1], got, m[2].to_i), "readyEventCount=#{got} #{m[1]} #{m[2]}"]
         end
         if (m = RE_GET_STRING.match(expr))
+          # No client object: the leaf fails. The probe never answers the
+          # caller's default on the SDK's behalf (Timeline rule 5).
+          return [false, "getString(#{m[1]}): #{NO_CLIENT_REASON}"] unless probe.client?
+
           got = probe.get_string(m[1], m[2])
           ok = m[3] == '==' ? got == m[4] : got != m[4]
           return [ok, "getString(#{m[1]})=#{got.inspect} #{m[3]} #{m[4].inspect}"]

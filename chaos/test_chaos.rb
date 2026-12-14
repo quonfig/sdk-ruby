@@ -193,19 +193,31 @@ end
 module ChaosSkipTally
   @lock = Mutex.new
   @entries = []
+  @not_applicable = []
 
   class << self
     def record(scenario, idx, leaf)
       @lock.synchronize { @entries << [scenario, idx, leaf] }
     end
 
+    # NOT_APPLICABLE (Timeline rule 5) is its own count: never a pass, never
+    # a skip.
+    def record_not_applicable(scenario, idx, reason)
+      @lock.synchronize { @not_applicable << [scenario, idx, reason] }
+    end
+
     def report(io = $stdout)
-      entries = @lock.synchronize { @entries.dup }
-      return if entries.empty?
+      entries, na = @lock.synchronize { [@entries.dup, @not_applicable.dup] }
+      unless entries.empty?
+        io.puts
+        io.puts "chaos: #{entries.size} skipped expression(s) — not evaluated, NOT counted as passes:"
+        entries.each { |scenario, idx, leaf| io.puts "  SKIPPED  #{scenario} exp[#{idx}]: #{leaf}" }
+      end
+      return if na.empty?
 
       io.puts
-      io.puts "chaos: #{entries.size} skipped expression(s) — not evaluated, NOT counted as passes:"
-      entries.each { |scenario, idx, leaf| io.puts "  SKIPPED  #{scenario} exp[#{idx}]: #{leaf}" }
+      io.puts "chaos: not applicable: #{na.size} — declared not_applicable, never evaluated, NOT counted as passes:"
+      na.each { |scenario, idx, reason| io.puts "  NOT_APPLICABLE  #{scenario} exp[#{idx}]: #{reason}" }
     end
   end
 end
@@ -268,12 +280,16 @@ end
 # Hand a constructed client to the probe and register the one on_update
 # callback: it counts the SDK's ready/update events (readyEventCount) and, in
 # user_callback: throw mode, then raises (scenario 10).
-def chaos_attach_client(probe, client, user_callback_mode)
+#
+# +returned+: the init call ran on its own thread (00-*) and just returned, so
+# the client is bound and initState() flips to 'returned' in one step (a tick
+# never sees a client while 'pending'; Timeline rule 5).
+def chaos_attach_client(probe, client, user_callback_mode, returned: false)
   client.on_update do
     probe.note_ready_event
     raise 'simulated user-callback throw for chaos scenario 10' if user_callback_mode == 'throw'
   end
-  probe.client = client
+  returned ? probe.attach_returned(client) : probe.client = client
 end
 
 # Stop-event lives in chaos/scheduler.rb so the cancellation behavior can be
@@ -369,8 +385,7 @@ def chaos_run_scenario(tp, run, scenario_num)
         Thread.current.report_on_exception = false
         c = chaos_build_client(setup)
         client = c
-        chaos_attach_client(probe, c, user_callback_mode)
-        probe.init_state = 'returned'
+        chaos_attach_client(probe, c, user_callback_mode, returned: true)
       rescue StandardError => e
         probe.log(:error, "chaos runner: init raised: #{e.class}: #{e.message}")
         probe.init_state = 'raised'
@@ -400,8 +415,10 @@ def chaos_run_scenario(tp, run, scenario_num)
       elapsed = chaos_now_ms - baseline_ms
       break if elapsed >= wall_clock_ms
 
+      client_present, init_state = probe.client_and_init_state
       states.each do |s|
-        Quonfig::Chaos::Expectations.step(s, elapsed, chaos_now_ms) do
+        Quonfig::Chaos::Expectations.step(s, elapsed, chaos_now_ms,
+                                          client_present: client_present, init_state: init_state) do
           next [:skip, "SKIPPED #{s[:known_skip]}", [s[:known_skip]]] if s[:known_skip]
 
           result = Quonfig::Chaos::Expressions.evaluate(s[:exp]['assert'], probe)
@@ -413,20 +430,22 @@ def chaos_run_scenario(tp, run, scenario_num)
       sleep poll_interval
     end
 
-    states.each { |s| s[:failed] = true unless s[:passed] || s[:skipped] }
+    states.each { |s| Quonfig::Chaos::Expectations.finalize(s) }
 
     details = []
     passed = 0
     failed = 0
     skipped = 0
+    not_applicable = 0
     states.each do |s|
       (s[:skipped_leaves] || []).each { |leaf| ChaosSkipTally.record(run['name'], s[:idx], leaf) }
-      if s[:skipped]
-        skipped += 1
-      elsif s[:passed]
-        passed += 1
-      else
-        failed += 1
+      case Quonfig::Chaos::Expectations.outcome(s)
+      when :skip then skipped += 1
+      when :pass then passed += 1
+      when :not_applicable
+        not_applicable += 1
+        ChaosSkipTally.record_not_applicable(run['name'], s[:idx], Quonfig::Chaos::Expectations.not_applicable_reason(s))
+      else failed += 1
       end
       details << Quonfig::Chaos::Expectations.describe(s)
     end
@@ -435,7 +454,8 @@ def chaos_run_scenario(tp, run, scenario_num)
       details << "FAIL  chaos step not applied, scenario is not evidence: #{msg}"
     end
     snap = probe.snapshot
-    details << "summary: #{passed} passed, #{failed} failed, #{skipped} skipped " \
+    details << "summary: #{passed} passed, #{failed} failed, #{skipped} skipped, " \
+               "not applicable: #{not_applicable} " \
                "(state=#{snap[:conn_state]}, restartLayer1=#{snap[:restart_layer1].inspect}, " \
                "restartLayer2=#{snap[:restart_layer2].inspect}, fallback=#{snap[:fallback_active]}, " \
                "lastRefreshMs=#{snap[:last_refresh_ms]}, initState=#{probe.init_state}, " \

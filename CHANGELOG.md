@@ -25,6 +25,7 @@ Major release (3.0.0): the old `decryptWith` secrets format is gone completely, 
 ### Other
 
 - Integration tests regenerated from integration-test-data tag `v2026.12.10` (decryptWith cases dropped, qf1 future-entry vectors, pre-ready getter cases); every workflow's ITD pin moved to `v2026.12.10`.
+- **Tests: every workflow runs integration-test-data `v2026.12.14`; the chaos harness implements `not_applicable` (Timeline rule 5).** The loader accepts the new expectation key and still rejects unknown keys and an unknown `when`. Case 7 (getter while a `wait` init is pending) now reports NOT_APPLICABLE with the YAML reason, counted on its own in the summary, because `Client.new` returns no client object until init decides. The probe no longer answers the caller's default (or `ready() == false`) when there is no client object: such a leaf fails. No SDK change.
 
 ## 2.3.1 - 2026-12-10
 

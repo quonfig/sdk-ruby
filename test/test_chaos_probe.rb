@@ -248,13 +248,12 @@ class TestChaosProbe < Minitest::Test
     probe.init_state = 'pending'
 
     assert eval_expr("client.initState() == 'pending'", probe)
-    assert eval_expr('client.ready() == false', probe), 'no client yet: not ready'
-    assert eval_expr("client.getString('k', 'CODE-DEFAULT') == 'CODE-DEFAULT'", probe)
     assert eval_expr("client.connectionState() == 'initializing'", probe), 'no client yet: initializing'
+    assert_equal [false, 'pending'], probe.client_and_init_state
 
     client = SdkClient.new
-    probe.client = client
-    probe.init_state = 'returned'
+    probe.attach_returned(client)
+    assert_equal [true, 'returned'], probe.client_and_init_state, 'client and initState flip together'
     assert eval_expr("client.initState() == 'returned'", probe)
     assert eval_expr("client.getString('k', 'CODE-DEFAULT') == 'CODE-DEFAULT'", probe)
     refute eval_expr('client.readyEventCount() >= 1', probe)
@@ -266,5 +265,29 @@ class TestChaosProbe < Minitest::Test
       "client.ready() == true AND client.readyEventCount() >= 1 AND client.getString('k', 'CODE-DEFAULT') == 'hello from no env row'",
       probe
     )
+  end
+
+  # ITD v2026.12.14 Timeline rule 5: a client.<getter> leaf with no client
+  # object fails the leaf. The probe never answers with the caller's default
+  # (or a not-ready false) when there is no SDK to ask.
+  def test_getter_leaf_with_no_client_object_fails
+    probe = ChaosProbe.new
+    probe.init_state = 'pending'
+
+    r = Quonfig::Chaos::Expressions.evaluate("client.getString('k', 'CODE-DEFAULT') == 'CODE-DEFAULT'", probe)
+    assert_equal :fail, r.status, 'no client object: getString must not answer the default'
+    assert_match(/no client object yet \(init call has not returned\)/, r.reason)
+
+    r = Quonfig::Chaos::Expressions.evaluate("client.getString('k', 'CODE-DEFAULT') != 'x'", probe)
+    assert_equal :fail, r.status, 'no client object fails the leaf whatever the operator'
+
+    r = Quonfig::Chaos::Expressions.evaluate('client.ready() == false', probe)
+    assert_equal :fail, r.status, 'no client object: ready() must not answer false'
+    assert_match(/no client object yet/, r.reason)
+
+    r = Quonfig::Chaos::Expressions.evaluate(
+      "client.initState() == 'pending' AND client.getString('k', 'CODE-DEFAULT') == 'CODE-DEFAULT'", probe
+    )
+    assert_equal :fail, r.status, 'case 7 without the key fails with no client object'
   end
 end
