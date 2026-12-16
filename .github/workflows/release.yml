@@ -36,7 +36,8 @@ jobs:
           # qfg-8seuf.29.10: pinned to tag v2026.12.10 (SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors, pre-ready getter cases).
           # v2026.12.14: case 7 declares not_applicable (chaos README Timeline rule 5).
           # v2026.12.16.1: qf2 secrets vectors and opt-in eval cases (qfg-71so0.6).
-          ref: v2026.12.16.1
+          # v2026.12.16.3: qf1 negative vector renamed to version-qf3; ruby qf2 generator target (qfg-71so0.6).
+          ref: v2026.12.16.3
 
       - name: Set up Ruby ${{ matrix.ruby-version }}
         uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199  # v1.338.0
@@ -75,7 +76,7 @@ jobs:
           repository: quonfig/integration-test-data
           path: integration-test-data
           # Same pin as the test job (scripts/check-itd-refs.sh).
-          ref: v2026.12.16.1
+          ref: v2026.12.16.3
 
       - name: Set up Ruby 3.4
         uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199  # v1.338.0

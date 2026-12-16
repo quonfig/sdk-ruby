@@ -32,7 +32,8 @@ jobs:
           # qfg-8seuf.29.10: pinned to tag v2026.12.10 (SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors, pre-ready getter cases).
           # v2026.12.14: case 7 declares not_applicable (chaos README Timeline rule 5).
           # v2026.12.16.1: qf2 secrets vectors and opt-in eval cases (qfg-71so0.6).
-          ref: v2026.12.16.1
+          # v2026.12.16.3: qf1 negative vector renamed to version-qf3; ruby qf2 generator target (qfg-71so0.6).
+          ref: v2026.12.16.3
 
       # Every workflow's integration-test-data checkout (this one, release,
       # chaos, failover-chaos) must pin the same ref (qfg-6vno.7).
@@ -63,19 +64,16 @@ jobs:
       # anything differs from what is committed (the Ruby generator emits
       # rubocop-clean code, so no format pass is needed).
       #
-      # test_secrets_qf2.rb (the opt-in qf2 suite) comes from
-      # `npm run generate -- --target=ruby --with=qf2`, which the ruby target
-      # supports from integration-test-data PR #64 on. Until a tag carries
-      # it, this step regenerates without --with=qf2 (that leaves
-      # test_secrets_qf2.rb alone) and the qf2 file is checked by hand.
-      # TODO(qfg-71so0.6): bump the pin to that tag and add --with=qf2 here.
+      # --with=qf2 also writes test_secrets_qf2.rb (the opt-in qf2 suite),
+      # so the qf2 file is checked here like the rest.
       - name: Check generated integration tests are in sync
         if: matrix.ruby-version == '3.4'
         working-directory: sdk-ruby
         run: |
-          (cd ../integration-test-data/generators && npm ci && npm run generate -- --target=ruby)
-          git diff --exit-code test/integration/ \
-            || { echo "::error::Generated integration tests are out of sync with integration-test-data. Run 'npm run generate -- --target=ruby' in integration-test-data/generators and commit the result."; exit 1; }
+          (cd ../integration-test-data/generators && npm ci && npm run generate -- --target=ruby --with=qf2)
+          git status --porcelain test/integration/
+          test -z "$(git status --porcelain test/integration/)" \
+            || { echo "::error::Generated integration tests are out of sync with integration-test-data. Run 'npm run generate -- --target=ruby --with=qf2' in integration-test-data/generators and commit the result."; exit 1; }
 
       - name: Run tests
         working-directory: sdk-ruby
@@ -120,7 +118,7 @@ jobs:
           repository: quonfig/integration-test-data
           path: integration-test-data
           # Same pin as the test job (scripts/check-itd-refs.sh).
-          ref: v2026.12.16.1
+          ref: v2026.12.16.3
 
       - name: Set up Ruby 3.4
         uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199  # v1.338.0
