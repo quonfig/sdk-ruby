@@ -146,7 +146,7 @@ jobs:
         run: |
           bundle config set build.openssl "--with-openssl-dir=$(brew --prefix openssl@3)"
           bundle install --jobs 4
-          bundle exec ruby -e 'require "quonfig"; puts "openssl gem #{OpenSSL::VERSION}, #{OpenSSL::OPENSSL_LIBRARY_VERSION}, X-Wing: #{Quonfig::Qf2.xwing_supported?}"; exit(Quonfig::Qf2.xwing_supported? ? 0 : 1)'
+          bundle exec ruby -Ilib -e 'require "quonfig"; puts "openssl gem #{OpenSSL::VERSION}, #{OpenSSL::OPENSSL_LIBRARY_VERSION}, X-Wing: #{Quonfig::Qf2.xwing_supported?}"; exit(Quonfig::Qf2.xwing_supported? ? 0 : 1)'
 
       - name: Run tests
         working-directory: sdk-ruby
