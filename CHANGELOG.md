@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- **Reads qf2 (post-quantum, X-Wing) secrets (qfg-71so0.6, qf2 spec).** A `qf2:` value in `secrets/` decrypts beside qf1 values, with X-Wing (ML-KEM-768 + X25519) in place of X25519 and the same HKDF-SHA256 and AES-256-GCM. A keyset env var may hold `qf2-priv-` entries beside `qf1-priv-` entries; lookup is by keyset, format and fingerprint, and a qf1 key and a qf2 key with one fingerprint make the keyset `keyset_invalid`. Needs the openssl gem >= 4.1 on OpenSSL >= 3.5 (add `gem 'openssl', '>= 4.1'` to your Gemfile); the SDK adds no dependency and raises no minimum. It probes once per process, and on a runtime that cannot do X-Wing each qf2 value fails with `DecryptionError#code == "unsupported_runtime"` while qf1 values keep working; a well-formed `qf2-priv-` entry is then held, not used.
+
+### Changed
+
+- **A malformed `qf2-priv-` entry now makes its keyset `keyset_invalid` (qf2 spec 6.2).** 3.0.0 skipped any `qf2-priv-` entry with a warning; this release parses it, so a truncated paste that 3.0.0 ignored now fails every value on that keyset, qf1 values included. Check that each `qf2-priv-` entry is whole (52 characters) before upgrading. Entries of later formats (`qf3-priv-` and up) are still skipped with a warning.
+
 ## 3.0.0 - 2026-12-14
 
 Major release (3.0.0): the old `decryptWith` secrets format is gone completely, so qf1 values in `secrets/` are the only secrets format. Approved as a major by Jeff (qfg-8seuf.29, 2026-12-03).

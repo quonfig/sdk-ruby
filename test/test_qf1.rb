@@ -221,18 +221,19 @@ class TestQf1 < Minitest::Test
     end
   end
 
-  # ---- spec 6.2 step 4: future-version private entries (qfg-0wbpl.6) --------
+  # ---- spec 6.2 step 4: future-version private entries (qfg-0wbpl.6; qf3 and
+  # later since qf2 is read, qf2 spec 6.2) ----------------------------------
 
   def test_future_entries_are_skipped_with_one_warning_naming_position_and_version
     qf1 = vectors['keysets'].find { |ks| ks['name'] == 'QUONFIG_KEYSET_TEST' }['envValue']
-    qf2 = "qf2-priv-#{'A' * 86}"
+    qf3 = "qf3-priv-#{'A' * 86}"
     qf10 = "qf10-priv-#{'B' * 86}"
     warns = []
-    held = quietly(warns) { Qf1.parse_keyset_env('QUONFIG_KEYSET_TEST', "#{qf2}, #{qf1},#{qf10}") }
+    held = quietly(warns) { Qf1.parse_keyset_env('QUONFIG_KEYSET_TEST', "#{qf3}, #{qf1},#{qf10}") }
     assert_equal ['b3f48931'], held.keys
     assert_equal 1, warns.size
     assert_includes warns[0], 'QUONFIG_KEYSET_TEST'
-    assert_includes warns[0], 'entry 1 (qf2), entry 3 (qf10)'
+    assert_includes warns[0], 'entry 1 (qf3), entry 3 (qf10)'
     refute_includes warns[0], 'A' * 8
     refute_includes warns[0], 'B' * 8
     refute_includes warns[0], qf1

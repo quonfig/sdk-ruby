@@ -71,6 +71,13 @@ module IntegrationTestHelpers
     )
   end
 
+  # The qf2 suite's `requires: xwing` probe (generator --with=qf2): the
+  # SDK's own once-per-process capability check (qf2 spec 9.4), never a
+  # version comparison.
+  def self.xwing_available?
+    Quonfig::Qf2.xwing_supported?
+  end
+
   # Drop the EXPECTED_WARNINGS lines from the captured log so the teardown
   # only trips on unexpected output.
   def self.acknowledge_expected_warnings

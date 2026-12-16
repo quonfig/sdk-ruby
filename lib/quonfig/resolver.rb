@@ -259,11 +259,12 @@ module Quonfig
       !config.nil? && vget(config, :type, 'type').to_s == 'secret'
     end
 
-    # Decrypt a secret's rule value with the qf1 reader (spec 8), lazily on
-    # get. The keyset env var is read here, never at startup, so a missing
-    # keyset fails only this value (spec 9.3). The DecryptionError carries the
-    # qf1 class, keyset and fingerprints only; its cause is the Qf1::Error,
-    # whose text follows the same rules.
+    # Decrypt a secret's rule value with the qf1 or qf2 reader (spec 8,
+    # dispatched on the prefix by Secrets), lazily on get. The keyset env var
+    # is read here, never at startup, so a missing keyset fails only this
+    # value (spec 9.3). The DecryptionError carries the class, keyset and
+    # fingerprints only; its cause is the Qf1::Error (or Qf2::Error, a
+    # subclass), whose text follows the same rules.
     def resolve_secret(value, config)
       stored = vget(value, :value, 'value')
       type = vget(value, :type, 'type')
@@ -271,7 +272,7 @@ module Quonfig
         # The writer-controlled type is not echoed.
         raise Quonfig::Qf1::Error.new('malformed', "a secret's rule value is not a string value") unless type.to_s == 'string'
 
-        plaintext = Quonfig::Qf1.decrypt(stored, ENV)
+        plaintext = Quonfig::Secrets.decrypt(stored, ENV)
       rescue Quonfig::Qf1::Error => e
         raise Quonfig::Errors::DecryptionError.new(config_key(config), e)
       end

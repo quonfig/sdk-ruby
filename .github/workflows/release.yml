@@ -35,7 +35,9 @@ jobs:
           # adopting new test cases. See integration-test-data/RELEASING.md.
           # qfg-8seuf.29.10: pinned to tag v2026.12.10 (SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors, pre-ready getter cases).
           # v2026.12.14: case 7 declares not_applicable (chaos README Timeline rule 5).
-          ref: v2026.12.14
+          # v2026.12.16.1: qf2 secrets vectors and opt-in eval cases (qfg-71so0.6).
+          # v2026.12.16.3: qf1 negative vector renamed to version-qf3; ruby qf2 generator target (qfg-71so0.6).
+          ref: v2026.12.16.3
 
       - name: Set up Ruby ${{ matrix.ruby-version }}
         uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199  # v1.338.0
@@ -52,9 +54,66 @@ jobs:
         working-directory: sdk-ruby
         run: bundle exec rubocop --no-color
 
+  # The ubuntu matrix above cannot run X-Wing (older openssl gem, OpenSSL
+  # 3.0), so every qf2 X-Wing test skips there. This job is the same as the
+  # `xwing` job in test.yaml and gates the publish, so a gem never ships
+  # without its qf2 reader having run against the vectors. Keep the two in
+  # step.
+  xwing:
+    name: Test qf2 X-Wing (Ruby 3.4, openssl gem 4.1, macOS) on tagged commit
+    runs-on: macos-15
+    env:
+      QUONFIG_REQUIRE_XWING: '1'
+    steps:
+      - name: Checkout sdk-ruby at tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: sdk-ruby
+
+      - name: Checkout integration-test-data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: quonfig/integration-test-data
+          path: integration-test-data
+          # Same pin as the test job (scripts/check-itd-refs.sh).
+          ref: v2026.12.16.3
+
+      - name: Set up Ruby 3.4
+        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199  # v1.338.0
+        with:
+          ruby-version: '3.4'
+
+      - name: Check OpenSSL is 3.5 or later
+        run: |
+          version="$(brew list --versions openssl@3 | awk '{print $2}')"
+          echo "Homebrew openssl@3: ${version}"
+          printf '3.5\n%s\n' "${version}" | sort -V -C \
+            || { echo "::error::OpenSSL ${version} has no ML-KEM; qf2 needs 3.5 or later"; exit 1; }
+
+      - name: CI-only Gemfile with the openssl gem 4.1
+        run: |
+          mkdir -p "${RUNNER_TEMP}/xwing"
+          printf "eval_gemfile '%s/sdk-ruby/Gemfile'\ngem 'openssl', '4.1.0'\n" "${GITHUB_WORKSPACE}" > "${RUNNER_TEMP}/xwing/Gemfile"
+          cp sdk-ruby/Gemfile.lock "${RUNNER_TEMP}/xwing/Gemfile.lock"
+          echo "BUNDLE_GEMFILE=${RUNNER_TEMP}/xwing/Gemfile" >> "${GITHUB_ENV}"
+
+      - name: Install gems
+        working-directory: sdk-ruby
+        run: |
+          bundle config set build.openssl "--with-openssl-dir=$(brew --prefix openssl@3)"
+          bundle install --jobs 4
+          bundle exec ruby -Ilib -e 'require "quonfig"; puts "openssl gem #{OpenSSL::VERSION}, #{OpenSSL::OPENSSL_LIBRARY_VERSION}, X-Wing: #{Quonfig::Qf2.xwing_supported?}"; exit(Quonfig::Qf2.xwing_supported? ? 0 : 1)'
+
+      # Secrets and X-Wing tests only (Rakefile test:xwing). The full suite
+      # runs on the ubuntu jobs; its wall-clock timing tests are flaky on
+      # this slower macOS runner and say nothing about qf2.
+      - name: Run secrets and X-Wing tests
+        working-directory: sdk-ruby
+        run: bundle exec rake test:xwing
+
   release:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, xwing]
     environment: release
 
     permissions:
