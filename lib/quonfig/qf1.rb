@@ -25,25 +25,34 @@ module Quonfig
   module Qf1
     LOG = Quonfig::InternalLogger.new(self)
 
-    # A reader failure. +code+ is the spec 9.1 class name.
+    # A reader failure. +code+ is the spec 9.1 class name. +version+ is the
+    # format of the value being read (`qf1`, or `qf2` for Qf2::Error) and
+    # starts the message (spec 9.2). +detail+ is the message without it.
     class Error < StandardError
-      attr_reader :code, :keyset, :fingerprint, :held, :entry
+      attr_reader :code, :keyset, :fingerprint, :held, :entry, :detail, :version
 
-      def initialize(code, detail, keyset: nil, fingerprint: nil, held: nil, entry: nil)
+      def initialize(code, detail, keyset: nil, fingerprint: nil, held: nil, entry: nil, version: 'qf1')
         @code = code
+        @detail = detail
         @keyset = keyset
         @fingerprint = fingerprint
         @held = held
         @entry = entry
-        super("qf1 #{code}: #{detail}")
+        @version = version
+        super("#{version} #{code}: #{detail}")
       end
     end
 
-    # One held key: the public key and the parsed OpenSSL key (kept so a
+    # One held qf1 key: the public key and the parsed OpenSSL key (kept so a
     # read does not re-parse DER). Deliberately not a Struct and with no
-    # reader for the private bytes, so nothing hands key bytes out.
+    # reader for the private bytes, so nothing hands key bytes out. A keyset
+    # may also hold Qf2::HeldKey values; #format tells them apart.
     class HeldKey
       attr_reader :public_key, :pkey, :fingerprint
+
+      def format
+        'qf1'
+      end
 
       def initialize(public_key, pkey)
         @public_key = public_key.dup.freeze
@@ -68,13 +77,14 @@ module Quonfig
     TAG_LENGTH = 16
     MIN_PAYLOAD = 48
     PRIVATE_KEY_PREFIX = 'qf1-priv-'
-    # Spec 6.2 step 4 (qfg-0wbpl): a private entry of a FUTURE qf version
-    # (qf2 .. qf9, qf10, ...). It is skipped with a warning, not parsed and
-    # not counted, so a keyset can hold a qf2 key beside its qf1 keys before
-    # this SDK reads qf2. Anything else that is not a qf1 private key (qf0,
-    # qf01, upper case, a public entry, a bad character, an empty body) is
-    # still keyset_invalid. Group 1 is the version prefix (`qf2`).
-    FUTURE_PRIVATE_ENTRY_RE = /\A(qf(?:[2-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+\z/n
+    # qf2 spec 6.2 step 4: a private entry of a FUTURE qf version (qf3 ..
+    # qf9, qf10, ...). It is skipped with a warning, not parsed and not
+    # counted, so a keyset can hold a later key beside its qf1 and qf2 keys.
+    # qf2 is no longer future: a `qf2-priv-` entry is parsed (Qf2). Anything
+    # else that is not a qf1 or qf2 private key (qf0, qf01, upper case, a
+    # public entry, a bad character, an empty body) is keyset_invalid.
+    # Group 1 is the version prefix (`qf3`).
+    FUTURE_PRIVATE_ENTRY_RE = /\A(qf(?:[3-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+\z/n
     ENTRY_BODY_LENGTH = 43
 
     # Full-string matches (\A...\z): Ruby's ^ and $ are line anchors.
@@ -109,13 +119,9 @@ module Quonfig
       ensure_supported!
       held = refused_by_openssl { keyset(parsed.keyset, env[parsed.keyset], needed: parsed.fingerprint) }
       key = held[parsed.fingerprint]
-      if key.nil?
-        fps = held.keys.sort
-        raise Error.new('key_not_held',
-                        "value is encrypted to #{shown_keyset(parsed.keyset)} fingerprint #{parsed.fingerprint}; " \
-                        "this runtime holds #{shown_keyset(parsed.keyset)} fingerprints [#{fps.join(', ')}]",
-                        keyset: parsed.keyset, fingerprint: parsed.fingerprint, held: fps)
-      end
+      # Lookup is by keyset, format and fingerprint (qf2 spec 8 step 4): a
+      # qf2 key with this fingerprint is never tried.
+      raise key_not_held(parsed, held, Error) if key.nil? || key.format != 'qf1'
 
       shared = refused_by_openssl { x25519(key.pkey, parsed.ephemeral_public_key) }
       if shared == ZERO32
@@ -125,59 +131,88 @@ module Quonfig
       end
 
       derived = derive(shared, parsed.ephemeral_public_key, key.public_key)
+      open_plaintext(derived, parsed, Error)
+    end
+
+    # Spec 8 steps 6 and 7, shared by qf1 and qf2: AES-256-GCM open with the
+    # derived key and nonce, then strict UTF-8 (spec 3.3: reject, never
+    # replace; a leading BOM stays). +parsed+ answers keyset, fingerprint,
+    # aad and ciphertext_and_tag; +error_class+ is Error or Qf2::Error.
+    def open_plaintext(derived, parsed, error_class)
       plaintext = open_gcm(derived[:key], derived[:nonce], parsed.aad, parsed.ciphertext_and_tag)
       if plaintext.nil?
-        raise Error.new('decrypt_failed',
-                        "authentication failed for a value on #{shown_keyset(parsed.keyset)} fingerprint #{parsed.fingerprint}",
-                        keyset: parsed.keyset, fingerprint: parsed.fingerprint)
+        raise error_class.new('decrypt_failed',
+                              "authentication failed for a value on #{shown_keyset(parsed.keyset)} fingerprint #{parsed.fingerprint}",
+                              keyset: parsed.keyset, fingerprint: parsed.fingerprint)
       end
 
-      # Strict UTF-8 (spec 3.3): reject, never replace; a leading BOM stays.
       plaintext.force_encoding(Encoding::UTF_8)
       unless plaintext.valid_encoding?
-        raise Error.new('decrypt_failed',
-                        "the value on #{shown_keyset(parsed.keyset)} fingerprint #{parsed.fingerprint} is not valid UTF-8",
-                        keyset: parsed.keyset, fingerprint: parsed.fingerprint)
+        raise error_class.new('decrypt_failed',
+                              "the value on #{shown_keyset(parsed.keyset)} fingerprint #{parsed.fingerprint} is not valid UTF-8",
+                              keyset: parsed.keyset, fingerprint: parsed.fingerprint)
       end
 
       plaintext
     end
 
+    # key_not_held (spec 9.2). Lists every fingerprint held in either format;
+    # when the keyset holds a key of another format each is marked with its
+    # format (qf2 spec 9.2), so a qf1-only keyset reads as it always has.
+    def key_not_held(parsed, held, error_class)
+      fps = held.keys.sort
+      mark = error_class != Error || held.each_value.any? { |k| k.format != 'qf1' }
+      shown = mark ? fps.map { |fp| "#{fp} (#{held[fp].format})" } : fps
+      error_class.new('key_not_held',
+                      "value is encrypted to #{shown_keyset(parsed.keyset)} fingerprint #{parsed.fingerprint}; " \
+                      "this runtime holds #{shown_keyset(parsed.keyset)} fingerprints [#{shown.join(', ')}]",
+                      keyset: parsed.keyset, fingerprint: parsed.fingerprint, held: fps)
+    end
+
     # Spec 3.5, in order: the first failing step decides the class. Does not
     # reject a small-order E (decrypt checks the shared secret instead).
     def parse(value)
-      raise Error.new('malformed', 'value is not a string') unless value.is_a?(String)
+      keyset_name, fp, payload, aad = parse_header(value, 'qf1', MIN_PAYLOAD, Error)
+      ephemeral = payload.byteslice(0, 32)
+      raise Error.new('malformed', 'ephemeral key has its top bit set') if ephemeral.getbyte(31).anybits?(0x80)
+
+      Parsed.new(keyset_name, fp, ephemeral, payload.byteslice(32, payload.bytesize - 32), aad)
+    end
+
+    # Spec 3.5 steps 1 to 5, shared by qf1 and qf2 (qf2 spec 3.5): the
+    # version prefix, four fields, the keyset name, the fingerprint and the
+    # strict base64url payload of at least +min_payload+ bytes. Returns
+    # [keyset, fingerprint, payload bytes, AAD]; the AAD is the header
+    # `<version>:<KEYSET>:<FINGERPRINT>:` (spec 5.4).
+    def parse_header(value, version, min_payload, error_class)
+      raise error_class.new('malformed', 'value is not a string') unless value.is_a?(String)
 
       text = value.b
-      unless text.start_with?('qf1:')
-        raise Error.new('unsupported_version', 'value uses a qf1 format version this SDK does not read') if text.match?(OTHER_VERSION_RE)
+      unless text.start_with?("#{version}:")
+        raise error_class.new('unsupported_version', 'value uses a secret format version this SDK does not read') if text.match?(OTHER_VERSION_RE)
 
-        raise Error.new('malformed', 'value does not start with "qf1:"')
+        raise error_class.new('malformed', "value does not start with \"#{version}:\"")
       end
 
       fields = text.split(':', -1)
-      raise Error.new('malformed', "value has #{fields.size} colon-separated fields, expected 4") unless fields.size == 4
+      raise error_class.new('malformed', "value has #{fields.size} colon-separated fields, expected 4") unless fields.size == 4
 
       _version, keyset_name, fp, payload_text = fields
       unless keyset_name.match?(KEYSET_NAME_RE)
         # Never quote it: a writer-controlled field may hold a pasted key or
         # plaintext, and this text reaches logs.
-        raise Error.new('invalid_keyset_name',
-                        "keyset name (#{keyset_name.bytesize} bytes) does not match #{KEYSET_NAME_PATTERN}")
+        raise error_class.new('invalid_keyset_name',
+                              "keyset name (#{keyset_name.bytesize} bytes) does not match #{KEYSET_NAME_PATTERN}")
       end
-      raise Error.new('malformed', 'fingerprint is not 8 lowercase hex characters') unless fp.match?(FINGERPRINT_RE)
+      raise error_class.new('malformed', 'fingerprint is not 8 lowercase hex characters') unless fp.match?(FINGERPRINT_RE)
 
       payload = decode_base64url(payload_text)
-      raise Error.new('malformed', 'payload is not canonical unpadded base64url') if payload.nil?
-      raise Error.new('malformed', "payload is #{payload.bytesize} bytes, below the #{MIN_PAYLOAD}-byte minimum") if payload.bytesize < MIN_PAYLOAD
-
-      ephemeral = payload.byteslice(0, 32)
-      raise Error.new('malformed', 'ephemeral key has its top bit set') if ephemeral.getbyte(31).anybits?(0x80)
+      raise error_class.new('malformed', 'payload is not canonical unpadded base64url') if payload.nil?
+      raise error_class.new('malformed', "payload is #{payload.bytesize} bytes, below the #{min_payload}-byte minimum") if payload.bytesize < min_payload
 
       keyset_name = keyset_name.dup.force_encoding(Encoding::US_ASCII).freeze
       fp = fp.dup.force_encoding(Encoding::US_ASCII).freeze
-      aad = "qf1:#{keyset_name}:#{fp}:".b.freeze
-      Parsed.new(keyset_name, fp, ephemeral, payload.byteslice(32, payload.bytesize - 32), aad)
+      [keyset_name, fp, payload, "#{version}:#{keyset_name}:#{fp}:".b.freeze]
     end
 
     # Spec 6.2 behind a cache keyed by keyset NAME. Each entry stores a
@@ -220,7 +255,12 @@ module Quonfig
       @keyset_cache_mutex.synchronize { @keyset_cache.size }
     end
 
-    # Parse a keyset env var value (nil = unset) into fingerprint => HeldKey.
+    # Parse a keyset env var value (nil = unset) into fingerprint => held key
+    # (qf2 spec 6.2: one env var holds qf1 and qf2 entries in any order; a
+    # Qf1::HeldKey or Qf2::HeldKey, told apart by #format). On a runtime
+    # without X-Wing a well-formed qf2 entry is "held, not usable": checked
+    # for form, left out of the map and the collision check, not warned
+    # about (the first qf2 value says what is missing).
     def parse_keyset_env(name, value, needed: nil)
       raise Error.new('keyset_missing', missing_detail(name, needed), keyset: name) if value.nil?
 
@@ -238,26 +278,31 @@ module Quonfig
           next
         end
 
+        qf2 = piece.start_with?(Quonfig::Qf2::PRIVATE_KEY_PREFIX)
         private_key =
           begin
-            parse_private_key_entry(piece)
+            qf2 ? Quonfig::Qf2.parse_private_key_entry(piece) : parse_private_key_entry(piece)
           rescue Error => e
             raise unless e.code == 'invalid_key_entry'
 
-            raise Error.new('keyset_invalid', "#{shown_keyset(name)} entry #{index + 1} is not a qf1 private key",
+            raise Error.new('keyset_invalid', "#{shown_keyset(name)} entry #{index + 1} is not a qf1 or qf2 private key",
                             keyset: name, entry: index + 1), cause: nil
           end
+        # Held, not usable: the form is checked, the key cannot be derived.
+        next if qf2 && !Quonfig::Qf2.xwing_supported?
 
-        public_key = public_key_from_private(private_key)
-        fp = fingerprint(public_key)
-        existing = held[fp]
+        key = qf2 ? Quonfig::Qf2.held_key(private_key) : HeldKey.new(public_key_from_private(private_key), private_pkey(private_key))
+        existing = held[key.fingerprint]
         if existing
-          next if existing.public_key == public_key # one key, written twice or clamp-equivalent
+          # One key, written twice or (qf1) clamp-equivalent. A qf1 and a qf2
+          # key never compare equal (their public keys differ in length), so
+          # a shared fingerprint across formats is a collision (qf2 spec 4).
+          next if existing.public_key == key.public_key
 
-          raise Error.new('keyset_invalid', "#{shown_keyset(name)} holds two different keys with fingerprint #{fp}",
-                          keyset: name, fingerprint: fp)
+          raise Error.new('keyset_invalid', "#{shown_keyset(name)} holds two different keys with fingerprint #{key.fingerprint}",
+                          keyset: name, fingerprint: key.fingerprint)
         end
-        held[fp] = HeldKey.new(public_key, private_pkey(private_key))
+        held[key.fingerprint] = key
       end
       warn_skipped_entries(name, skipped) unless skipped.empty?
       held.freeze
@@ -275,16 +320,17 @@ module Quonfig
     end
 
     # Spec 6.1: `qf1-priv-` + exactly 43 canonical base64url characters (32
-    # bytes, stored unclamped). Returns the 32 raw bytes.
-    def parse_private_key_entry(entry)
+    # bytes, stored unclamped). Returns the 32 raw bytes. +prefix+ is
+    # `qf2-priv-` for a qf2 entry (qf2 spec 6.1: the same form).
+    def parse_private_key_entry(entry, prefix = PRIVATE_KEY_PREFIX)
       text = entry.is_a?(String) ? entry.b : nil
-      raise Error.new('invalid_key_entry', "private key entry does not start with \"#{PRIVATE_KEY_PREFIX}\"") unless text&.start_with?(PRIVATE_KEY_PREFIX)
+      raise Error.new('invalid_key_entry', "private key entry does not start with \"#{prefix}\"") unless text&.start_with?(prefix)
 
-      body = text.byteslice(PRIVATE_KEY_PREFIX.bytesize, text.bytesize)
+      body = text.byteslice(prefix.bytesize, text.bytesize)
       bytes = body.bytesize == ENTRY_BODY_LENGTH ? decode_base64url(body) : nil
       unless bytes && bytes.bytesize == 32
         raise Error.new('invalid_key_entry',
-                        "private key entry is not \"#{PRIVATE_KEY_PREFIX}\" followed by #{ENTRY_BODY_LENGTH} " \
+                        "private key entry is not \"#{prefix}\" followed by #{ENTRY_BODY_LENGTH} " \
                         'canonical base64url characters')
       end
 
@@ -365,11 +411,13 @@ module Quonfig
     end
 
     # Spec 5.3: salt = E || pub_r (E as transmitted), PRK = HMAC(salt, S),
-    # OKM = Expand(PRK, INFO, 44), K = OKM[0:32], N = OKM[32:44].
-    def derive(shared, ephemeral_public_key, recipient_public_key)
+    # OKM = Expand(PRK, INFO, 44), K = OKM[0:32], N = OKM[32:44]. qf2 (its
+    # spec 5.3) passes the X-Wing ciphertext CT for E, the 1216-byte public
+    # key and its own +info+.
+    def derive(shared, ephemeral_public_key, recipient_public_key, info: HKDF_INFO)
       salt = ephemeral_public_key.b + recipient_public_key.b
       prk = hkdf_extract(salt, shared)
-      okm = hkdf_expand(prk, HKDF_INFO, OKM_LENGTH)
+      okm = hkdf_expand(prk, info, OKM_LENGTH)
       { salt: salt, prk: prk, okm: okm, key: okm.byteslice(0, 32), nonce: okm.byteslice(32, 12) }
     end
 

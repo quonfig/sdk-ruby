@@ -2,13 +2,15 @@
 
 module Quonfig
   module Errors
-    # Raised when a secret cannot be decrypted: every qf1 reader failure
-    # (spec classes malformed, unsupported_version, invalid_keyset_name,
-    # keyset_missing, keyset_invalid, key_not_held, invalid_ephemeral_key,
-    # decrypt_failed).
+    # Raised when a secret cannot be decrypted: every qf1 and qf2 reader
+    # failure (spec classes malformed, unsupported_version,
+    # invalid_keyset_name, keyset_missing, keyset_invalid, key_not_held,
+    # invalid_ephemeral_key, decrypt_failed; unsupported_platform for qf1 and
+    # unsupported_runtime for qf2 on a runtime that cannot read the format).
     #
-    # The message names the config key and, for qf1 failures, the class
-    # (`qf1 key_not_held: ...`), keyset and fingerprints. It never contains
+    # The message names the config key and the format and class
+    # (`qf1 key_not_held: ...`, `qf2 unsupported_runtime: ...`), keyset and
+    # fingerprints. It never contains
     # key material, keyset env values, the ciphertext payload or plaintext.
     #
     # Mirrors sdk-python's QuonfigDecryptionError.
