@@ -10,6 +10,22 @@ end
 
 task default: :test
 
+# Only the secrets tests, for the CI jobs that run where X-Wing works (the
+# `xwing` jobs in test.yaml and release.yml, with QUONFIG_REQUIRE_XWING=1).
+# The full suite runs on the ubuntu jobs; the X-Wing jobs run this subset so
+# wall-clock timing tests on a slow macOS runner cannot fail them. test_qf2.rb
+# holds the X-Wing vectors and flunks rather than skips when X-Wing is missing.
+Rake::TestTask.new('test:xwing') do |t|
+  t.libs << 'lib' << 'test'
+  t.test_files = FileList[
+    'test/test_qf1.rb',
+    'test/test_qf2.rb',
+    'test/test_secrets.rb',
+    'test/integration/test_secrets_qf2.rb'
+  ]
+  t.verbose = true
+end
+
 # Canonical SDK benchmark (integration-test-data bench/, qfg-hcu43.4). A tool a
 # person runs, never a CI gate. See bench/run.rb.
 desc 'Run the integration-test-data bench/ scenarios; JSON lines to stdout (OUT=file to write a file)'

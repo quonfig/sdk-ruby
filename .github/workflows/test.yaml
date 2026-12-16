@@ -96,7 +96,7 @@ jobs:
   # qf2 secrets (X-Wing) need the openssl gem >= 4.1 on OpenSSL >= 3.5 (qf2
   # spec 5.2). The Rubies above ship an older openssl gem and ubuntu-latest
   # has OpenSSL 3.0, so there every X-Wing test skips and the
-  # unsupported_runtime path is what runs. This job runs the whole suite
+  # unsupported_runtime path is what runs. This job runs the secrets tests
   # where X-Wing works: macOS, Homebrew's OpenSSL 3.x, and the openssl gem
   # 4.1.0 added by a CI-only Gemfile outside the repo (sdk-ruby itself adds
   # no dependency, spec decision B). QUONFIG_REQUIRE_XWING turns the X-Wing
@@ -146,6 +146,9 @@ jobs:
           bundle install --jobs 4
           bundle exec ruby -Ilib -e 'require "quonfig"; puts "openssl gem #{OpenSSL::VERSION}, #{OpenSSL::OPENSSL_LIBRARY_VERSION}, X-Wing: #{Quonfig::Qf2.xwing_supported?}"; exit(Quonfig::Qf2.xwing_supported? ? 0 : 1)'
 
-      - name: Run tests
+      # Secrets and X-Wing tests only (Rakefile test:xwing). The full suite
+      # runs on the ubuntu jobs; its wall-clock timing tests are flaky on
+      # this slower macOS runner and say nothing about qf2.
+      - name: Run secrets and X-Wing tests
         working-directory: sdk-ruby
-        run: bundle exec rake test
+        run: bundle exec rake test:xwing

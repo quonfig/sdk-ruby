@@ -104,9 +104,12 @@ jobs:
           bundle install --jobs 4
           bundle exec ruby -Ilib -e 'require "quonfig"; puts "openssl gem #{OpenSSL::VERSION}, #{OpenSSL::OPENSSL_LIBRARY_VERSION}, X-Wing: #{Quonfig::Qf2.xwing_supported?}"; exit(Quonfig::Qf2.xwing_supported? ? 0 : 1)'
 
-      - name: Run tests
+      # Secrets and X-Wing tests only (Rakefile test:xwing). The full suite
+      # runs on the ubuntu jobs; its wall-clock timing tests are flaky on
+      # this slower macOS runner and say nothing about qf2.
+      - name: Run secrets and X-Wing tests
         working-directory: sdk-ruby
-        run: bundle exec rake test
+        run: bundle exec rake test:xwing
 
   release:
     runs-on: ubuntu-latest
