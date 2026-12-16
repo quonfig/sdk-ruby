@@ -70,7 +70,8 @@ jobs:
           # that a boot the secondary rescues logs no init WARN or ERROR.
           # qfg-8seuf.29.10: pinned to tag v2026.12.10 (SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors, pre-ready getter cases).
           # v2026.12.14: case 7 declares not_applicable (chaos README Timeline rule 5).
-          ref: v2026.12.14
+          # v2026.12.16.1: qf2 secrets vectors and opt-in eval cases (qfg-71so0.6).
+          ref: v2026.12.16.1
 
       - name: Checkout api-delivery
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

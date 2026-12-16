@@ -254,10 +254,13 @@ for the cross-SDK story (sdk-node, sdk-go, sdk-ruby, sdk-python, sdk-java).
 
 ## Secrets
 
-Secrets live in your workspace's `secrets/` directory as qf1 values
-(`qf1:<KEYSET>:<fingerprint>:<payload>`), encrypted to a public key with
-X25519, HKDF-SHA256 and AES-256-GCM. You create and change them with the
-`qfg` CLI; the SDK only decrypts. Read one like any string config:
+Secrets live in your workspace's `secrets/` directory as qf1 or qf2 values
+(`qf1:<KEYSET>:<fingerprint>:<payload>`, `qf2:...`), encrypted to a public
+key and then sealed with HKDF-SHA256 and AES-256-GCM. qf1 uses X25519; qf2,
+the post-quantum format, uses the X-Wing KEM (ML-KEM-768 together with
+X25519). You create and change them with the `qfg` CLI; the SDK only
+decrypts, and picks the format from the value's prefix. Read one like any
+string config:
 
 ```ruby
 client.get_string('stripe.webhook.secret')
@@ -265,21 +268,25 @@ client.get_string('stripe.webhook.secret')
 
 The private keys come from the environment variable named by the value's
 keyset, for example `QUONFIG_KEYSET` or `QUONFIG_KEYSET_PROD` (names match
-`^QUONFIG_KEYSET(_[A-Z0-9]+)*$`). It holds one or more `qf1-priv-...` entries
-separated by commas; spaces, tabs and newlines around an entry are ignored.
-A private key of a newer secret format (`qf2-priv-...`, `qf3-priv-...`, ...)
-is skipped with one warning naming the keyset, the entry's position and its
-version, so a keyset can hold a newer key beside its `qf1-priv-` keys. Any
-other entry that is not a `qf1-priv-` key makes the keyset invalid.
-The SDK finds the key by keyset name and fingerprint and never tries keys one
-after another, and it never reads any other variable for a secret.
+`^QUONFIG_KEYSET(_[A-Z0-9]+)*$`). It holds one or more `qf1-priv-...` and
+`qf2-priv-...` entries, in any order, separated by commas; spaces, tabs and
+newlines around an entry are ignored. A private key of a newer secret format
+(`qf3-priv-...`, `qf10-priv-...`) is skipped with one warning naming the
+keyset, the entry's position and its version, so a keyset can hold a newer
+key beside the keys this SDK reads. Any other entry, including a truncated or
+otherwise malformed `qf2-priv-` entry, makes the keyset invalid, and then
+every secret on it fails, qf1 ones included: paste a `qf2-priv-` entry whole
+(52 characters). The SDK finds the key by keyset name, format and
+fingerprint (a qf1 value never tries a qf2 key, nor the reverse) and never
+tries keys one after another, and it never reads any other variable for a
+secret.
 
 - **Decryption is lazy, per value.** Startup never reads a keyset. A missing
   or unparseable keyset, or a key this runtime does not hold, fails only the
   secrets that need it, with `Quonfig::Errors::DecryptionError` (so a typed
   getter with a `default:` returns the default, as for any decryption
-  failure). The message names the config key, the qf1 error class (for
-  example `qf1 key_not_held`), the keyset and the fingerprints held and
+  failure). The message names the config key, the format and error class
+  (for example `qf1 key_not_held`), the keyset and the fingerprints held and
   needed; it never contains key material, the keyset's value or the secret.
   An invalid keyset name is reported by its length, never quoted. Detect the
   failure by class (`DecryptionError`) and `DecryptionError#code` (the
@@ -299,9 +306,25 @@ after another, and it never reads any other variable for a secret.
   requirement (`qf1 unsupported_platform`). The same applies when OpenSSL
   refuses X25519 at run time, for example in FIPS mode: each secret read
   fails, and the message names the runtime restriction, not your keys.
+- **qf2 (post-quantum) platform.** Reading a qf2 value needs ML-KEM-768,
+  SHA3-256 and SHAKE256: the **openssl gem 4.1 or later on OpenSSL 3.5 or
+  later**. The openssl gem that ships with Ruby 3.2 to 3.4 is older, so add
+  `gem 'openssl', '>= 4.1'` to your Gemfile and run on a Ruby built against
+  OpenSSL 3.5+ (many Linux images still have OpenSSL 3.0). The SDK does not
+  depend on it and raises no minimum: it checks once per process whether the
+  runtime can do X-Wing. Where it cannot, everything else works, qf1 secrets
+  included, and each qf2 secret fails with a `DecryptionError` whose code is
+  `unsupported_runtime`; the message names the keyset, the fingerprint and
+  what is missing. A `qf2-priv-` entry in the keyset is still checked for
+  form there and held, not used. Check every service that reads a keyset
+  before that keyset's values become qf2 (`qfg keyset rotate finish`).
+  Rolling such a service back to an SDK or a runtime that cannot read qf2
+  fails every value on the keyset.
 
-Older SDKs do not read secrets. Over the wire, an older SDK returns the raw
-`qf1:` string as the value. In datadir mode an older SDK never opens
+qf2 needs sdk-ruby with qf2 support (the release after 3.0.0); 3.0.0 skips
+a `qf2-priv-` entry with a warning and fails a qf2 value with
+`unsupported_version`. Older SDKs do not read secrets. Over the wire, an
+older SDK returns the raw `qf1:` string as the value. In datadir mode an older SDK never opens
 `secrets/`: a key that exists only there is missing (your default applies),
 and a key that still has a copy in `configs/` serves that old copy. Upgrade
 every backend service that reads a secret, in either mode, before you create
@@ -311,7 +334,7 @@ or migrate it.
 
 | Variable                    | Purpose                                                                                  |
 |-----------------------------|------------------------------------------------------------------------------------------|
-| `QUONFIG_KEYSET*`           | Private keys of a secrets keyset (`qf1-priv-...`, comma-separated), read only when a secret on that keyset is read. See [Secrets](#secrets). |
+| `QUONFIG_KEYSET*`           | Private keys of a secrets keyset (`qf1-priv-...` and `qf2-priv-...`, comma-separated), read only when a secret on that keyset is read. See [Secrets](#secrets). |
 | `QUONFIG_BACKEND_SDK_KEY`   | SDK key used to authenticate against the Quonfig API. Used when `sdk_key:` is omitted.   |
 | `QUONFIG_DIR`               | Path to a workspace directory. When set, the SDK runs in datadir/offline mode.           |
 | `QUONFIG_ENVIRONMENT`       | Environment name (`production`, `staging`, `development`) evaluated in datadir mode.     |

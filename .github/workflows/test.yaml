@@ -31,7 +31,8 @@ jobs:
           # adopting new test cases. See integration-test-data/RELEASING.md.
           # qfg-8seuf.29.10: pinned to tag v2026.12.10 (SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors, pre-ready getter cases).
           # v2026.12.14: case 7 declares not_applicable (chaos README Timeline rule 5).
-          ref: v2026.12.14
+          # v2026.12.16.1: qf2 secrets vectors and opt-in eval cases (qfg-71so0.6).
+          ref: v2026.12.16.1
 
       # Every workflow's integration-test-data checkout (this one, release,
       # chaos, failover-chaos) must pin the same ref (qfg-6vno.7).
@@ -61,6 +62,13 @@ jobs:
       # green against the old copy. Regenerate from the pinned tag and fail if
       # anything differs from what is committed (the Ruby generator emits
       # rubocop-clean code, so no format pass is needed).
+      #
+      # test_secrets_qf2.rb (the opt-in qf2 suite) comes from
+      # `npm run generate -- --target=ruby --with=qf2`, which the ruby target
+      # supports from integration-test-data PR #64 on. Until a tag carries
+      # it, this step regenerates without --with=qf2 (that leaves
+      # test_secrets_qf2.rb alone) and the qf2 file is checked by hand.
+      # TODO(qfg-71so0.6): bump the pin to that tag and add --with=qf2 here.
       - name: Check generated integration tests are in sync
         if: matrix.ruby-version == '3.4'
         working-directory: sdk-ruby
@@ -86,3 +94,60 @@ jobs:
       - name: Brakeman
         working-directory: sdk-ruby
         run: bundle exec brakeman --no-pager --force
+
+  # qf2 secrets (X-Wing) need the openssl gem >= 4.1 on OpenSSL >= 3.5 (qf2
+  # spec 5.2). The Rubies above ship an older openssl gem and ubuntu-latest
+  # has OpenSSL 3.0, so there every X-Wing test skips and the
+  # unsupported_runtime path is what runs. This job runs the whole suite
+  # where X-Wing works: macOS, Homebrew's OpenSSL 3.x, and the openssl gem
+  # 4.1.0 added by a CI-only Gemfile outside the repo (sdk-ruby itself adds
+  # no dependency, spec decision B). QUONFIG_REQUIRE_XWING turns the X-Wing
+  # tests' skips into failures, so a broken probe cannot pass by skipping.
+  xwing:
+    name: Test qf2 X-Wing (Ruby 3.4, openssl gem 4.1, macOS)
+    runs-on: macos-15
+    env:
+      QUONFIG_REQUIRE_XWING: '1'
+    steps:
+      - name: Checkout sdk-ruby
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: sdk-ruby
+
+      - name: Checkout integration-test-data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: quonfig/integration-test-data
+          path: integration-test-data
+          # Same pin as the test job (scripts/check-itd-refs.sh).
+          ref: v2026.12.16.1
+
+      - name: Set up Ruby 3.4
+        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199  # v1.338.0
+        with:
+          ruby-version: '3.4'
+
+      - name: Check OpenSSL is 3.5 or later
+        run: |
+          version="$(brew list --versions openssl@3 | awk '{print $2}')"
+          echo "Homebrew openssl@3: ${version}"
+          printf '3.5\n%s\n' "${version}" | sort -V -C \
+            || { echo "::error::OpenSSL ${version} has no ML-KEM; qf2 needs 3.5 or later"; exit 1; }
+
+      - name: CI-only Gemfile with the openssl gem 4.1
+        run: |
+          mkdir -p "${RUNNER_TEMP}/xwing"
+          printf "eval_gemfile '%s/sdk-ruby/Gemfile'\ngem 'openssl', '4.1.0'\n" "${GITHUB_WORKSPACE}" > "${RUNNER_TEMP}/xwing/Gemfile"
+          cp sdk-ruby/Gemfile.lock "${RUNNER_TEMP}/xwing/Gemfile.lock"
+          echo "BUNDLE_GEMFILE=${RUNNER_TEMP}/xwing/Gemfile" >> "${GITHUB_ENV}"
+
+      - name: Install gems
+        working-directory: sdk-ruby
+        run: |
+          bundle config set build.openssl "--with-openssl-dir=$(brew --prefix openssl@3)"
+          bundle install --jobs 4
+          bundle exec ruby -e 'require "quonfig"; puts "openssl gem #{OpenSSL::VERSION}, #{OpenSSL::OPENSSL_LIBRARY_VERSION}, X-Wing: #{Quonfig::Qf2.xwing_supported?}"; exit(Quonfig::Qf2.xwing_supported? ? 0 : 1)'
+
+      - name: Run tests
+        working-directory: sdk-ruby
+        run: bundle exec rake test
