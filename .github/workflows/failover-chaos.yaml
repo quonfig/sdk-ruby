@@ -95,13 +95,13 @@ jobs:
           echo "api-delivery @ main resolved to ${sha}"
           echo "api-delivery: \`main\` @ \`${sha}\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: '1.26'
           cache-dependency-path: api-delivery/go.sum
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199  # v1.338.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973  # v1.349.0
         with:
           ruby-version: '3.3'
           bundler-cache: true
