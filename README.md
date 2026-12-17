@@ -321,7 +321,7 @@ secret.
   Rolling such a service back to an SDK or a runtime that cannot read qf2
   fails every value on the keyset.
 
-qf2 needs sdk-ruby with qf2 support (the release after 3.0.0); 3.0.0 skips
+qf2 needs sdk-ruby 3.1.0 or later; 3.0.0 skips
 a `qf2-priv-` entry with a warning and fails a qf2 value with
 `unsupported_version`. Older SDKs do not read secrets. Over the wire, an
 older SDK returns the raw `qf1:` string as the value. In datadir mode an older SDK never opens

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 3.1.0 - 2026-12-17
+
+Minor release (3.1.0): reads qf2 (post-quantum, X-Wing) secrets beside qf1. Approved as a minor by Jeff (2026-12-17).
+
 ### Added
 
 - **Reads qf2 (post-quantum, X-Wing) secrets (qfg-71so0.6, qf2 spec).** A `qf2:` value in `secrets/` decrypts beside qf1 values, with X-Wing (ML-KEM-768 + X25519) in place of X25519 and the same HKDF-SHA256 and AES-256-GCM. A keyset env var may hold `qf2-priv-` entries beside `qf1-priv-` entries; lookup is by keyset, format and fingerprint, and a qf1 key and a qf2 key with one fingerprint make the keyset `keyset_invalid`. Needs the openssl gem >= 4.1 on OpenSSL >= 3.5 (add `gem 'openssl', '>= 4.1'` to your Gemfile); the SDK adds no dependency and raises no minimum. It probes once per process, and on a runtime that cannot do X-Wing each qf2 value fails with `DecryptionError#code == "unsupported_runtime"` while qf1 values keep working; a well-formed `qf2-priv-` entry is then held, not used.
